@@ -1,0 +1,68 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.ccs.aetheris'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.ccs.aetheris'
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['libs']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+}
+
+configurations { natives }
+
+dependencies {
+    implementation project(':core')
+    implementation "com.badlogicgames.gdx:gdx-backend-android:$gdxVersion"
+    natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-armeabi-v7a"
+    natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-arm64-v8a"
+    natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-x86"
+    natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-x86_64"
+}
+
+// Розпаковує нативні .so бібліотеки libGDX (C/NDK бекенд) у android/libs/<abi>/
+tasks.register('copyAndroidNatives') {
+    def nativeFiles = configurations.natives
+    def libsDir = file('libs')
+    inputs.files(nativeFiles)
+    outputs.dir(libsDir)
+    doLast {
+        nativeFiles.files.each { jar ->
+            def abi = ['armeabi-v7a', 'arm64-v8a', 'x86_64', 'x86'].find { jar.name.endsWith("natives-${it}.jar") }
+            if (abi != null) {
+                def outDir = new File(libsDir, abi)
+                outDir.mkdirs()
+                copy {
+                    from zipTree(jar)
+                    into outDir
+                    include '*.so'
+                }
+            }
+        }
+    }
+}
+
+tasks.matching { it.name.contains('merge') && it.name.contains('JniLibFolders') }.configureEach {
+    dependsOn 'copyAndroidNatives'
+}

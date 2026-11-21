@@ -1,0 +1,26 @@
+// Допоміжний десктопний запуск для швидкої перевірки без пристрою: ./gradlew :desktop:run
+apply plugin: 'application'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_11
+    targetCompatibility = JavaVersion.VERSION_11
+}
+
+dependencies {
+    implementation project(':core')
+    implementation "com.badlogicgames.gdx:gdx-backend-lwjgl3:$gdxVersion"
+    implementation "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-desktop"
+}
+
+application {
+    mainClass = 'com.ccs.aetheris.desktop.DesktopLauncher'
+}
+
+run {
+    if (org.gradle.internal.os.OperatingSystem.current().isMacOsX()) {
+        jvmArgs '-XstartOnFirstThread'
+    }
+    System.properties.each { key, value ->
+        if (key.toString().startsWith('aetheris.')) systemProperty key.toString(), value
+    }
+}

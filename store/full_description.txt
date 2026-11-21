@@ -1,0 +1,48 @@
+Aetheris is a calm flying adventure set among islands that float above an endless sea of clouds.
+
+Spread your cloak, catch the wind and glide from realm to realm. Dive to gain speed, pull back to climb, and thread chains of wind rings that carry you across the open sky. Ten crystals of light are hidden across the world. Find them all and a portal opens above the place where your journey began.
+
+FIVE REALMS, FIVE MOODS
+• Dawn Meadows – rolling green hills under a pink sunrise, with an ancient stone circle on the highest ridge.
+• Azure Highlands – terraced plateaus, pale boulders and a lookout tower beneath a clear blue sky.
+• Mistwood – a dark, misty forest of giant trees, glowing mushrooms and drifting fireflies.
+• Ember Ruins – sunset dunes scattered with columns, arches and a stepped temple.
+• Starfall Crags – jagged night cliffs lit by crystal spires, stars and an aurora.
+
+Each realm has its own light, fog, colours and air. The atmosphere shifts gradually as you travel, so the sky itself tells you where you are.
+
+FLIGHT THAT FEELS LIKE FLIGHT
+• Tap to jump, hold to open your cloak and glide.
+• Push forward to dive and build speed, pull back to trade that speed for height.
+• Skim low over the fields on a cushion of air.
+• Dash upward in mid-air while your cloak has energy.
+• Ride rising columns of air to reach the sky isles high above.
+• Fly through wind rings for a burst of speed; chain them for a rising chime.
+
+EXPLORE ON FOOT TOO
+Run across wide open fields, climb rocks, columns, towers and giant trees, walk along the top of an arch, or land on a treetop. Small islets and waypoint isles bridge the gaps between the realms.
+
+LIGHT, CLOUDS AND STORMS
+• Soft clouds recharge your cloak when you fly through them.
+• Dark storm clouds drain it – get out quickly.
+• Hundreds of sparks are scattered across the world. Collect them to strengthen your cloak and earn extra dashes.
+• Lost? Send out a pulse of light. Beacons rise above every crystal you have not found yet.
+
+RACE YOURSELF
+A local leaderboard keeps your five best times in three categories: all crystals, all sparks, and everything together. Your current journey is saved automatically, so you can stop at any moment and continue later.
+
+MADE ENTIRELY FROM CODE
+Every island, tree, cloud, shader, sound and letter in Aetheris is generated at runtime. There are no downloaded assets: the whole world is built on your device in a couple of seconds.
+
+FEATURES
+• Five large realms with distinct atmospheres
+• Smooth gliding, diving, dashing and climbing
+• Touch controls: virtual stick, two buttons, swipe to look around
+• 10 crystals, hundreds of sparks, wind-ring trails and updrafts
+• Local best-times leaderboard
+• Automatic save of your current run
+• English and Ukrainian languages
+• Plays offline
+• No ads and no in-app purchases
+
+Open your cloak. The sky is waiting.
