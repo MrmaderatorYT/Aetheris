@@ -7,7 +7,7 @@ Aetheris is an offline flying adventure across five floating realms. Glide throu
 The [GitHub release](https://github.com/MrmaderatorYT/Aetheris/releases/latest) includes the signed Android APK, signed Android App Bundle and SHA-256 checksums.
 
 - **APK** — Download it on an Android 5.0 or newer device, open it and follow Android's installation prompts.
-- **AAB** — A signed publishing bundle for distribution services. This release targets API 34. New mobile submissions to Google Play require [API 36 or higher](https://support.google.com/googleplay/android-developer/answer/11926878?hl=en-US-u-mu-fahrenhe).
+- **AAB** — A signed publishing bundle that targets Android 16 (API 36) for Google Play.
 
 ## Build from source
 
