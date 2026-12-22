@@ -10,6 +10,7 @@ import com.badlogic.gdx.utils.Disposable;
 /**
  * Динамічний плащ: сітка COLS x ROWS, вершини якої щокадру перераховуються на CPU
  * (хвилі залежать від швидкості гравця, вітру та ступеня розкриття) і заливаються в динамічний Mesh.
+ * У польоті плащ працює як крила: змахує, звужується в пікіруванні, здіймається в кабруванні, кренить у віражі.
  * Координати — у локальному просторі персонажа (вперед +Z, плащ за спиною, -Z).
  */
 public final class CapeMesh implements Disposable {
@@ -50,7 +51,7 @@ public final class CapeMesh implements Disposable {
                 vertices[o + 7] = r / (float) (ROWS - 1);
             }
         }
-        update(0f, 0f, 0f, 0f, 0f);
+        update(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
     }
 
     /**
@@ -59,18 +60,27 @@ public final class CapeMesh implements Disposable {
      * @param open    розкриття плаща 0 (висить) .. 1 (ширяння, "крила")
      * @param wind    сила вітру 0..1
      * @param lateral бічний занос від повороту, -1..1
+     * @param flap    фаза змаху крил -1 (унизу) .. 1 (угорі)
+     * @param dive    пікірування 0..1: плащ звужується й витягується вздовж тіла
+     * @param flare   кабрування/гальмування 0..1: плащ розкривається ширше й здіймається
+     * @param bank    крен у віражі -1..1: внутрішнє крило опускається, зовнішнє піднімається
      */
-    public void update(float time, float speed01, float open, float wind, float lateral) {
+    public void update(float time, float speed01, float open, float wind, float lateral,
+                       float flap, float dive, float flare, float bank) {
         float waveSpeed = 3.5f + 7f * speed01 + 2f * wind;
+        float spread = 1f + open * (0.14f * flare - 0.5f * dive);
+        float stretch = 1f + 0.22f * dive * open;
         for (int r = 0; r < ROWS; r++) {
             float t = r / (float) (ROWS - 1);
-            float halfWidth = MathUtils.lerp(0.20f + 0.30f * open, 0.40f + 0.95f * open, t);
+            float halfWidth = MathUtils.lerp(0.20f + 0.30f * open, 0.40f + 0.95f * open, t) * spread;
             // Кут відхилення полотнища від вертикалі: що швидше рух — то сильніше плащ тягнеться назад.
-            float phi = (0.18f + 0.85f * speed01 * (1f - open) + 0.30f * open + 0.12f * wind) * (0.35f + 0.65f * t);
+            float phi = (0.18f + 0.85f * speed01 * (1f - open) + 0.30f * open + 0.12f * wind
+                + open * (0.26f * flare - 0.10f * dive)) * (0.35f + 0.65f * t);
             float sinPhi = MathUtils.sin(phi);
             float cosPhi = MathUtils.cos(phi);
-            float d = t * LENGTH;
-            float amp = (0.02f + 0.11f * speed01 + 0.06f * wind) * t;
+            float d = t * LENGTH * stretch;
+            // у пікіруванні полотнище напнуте й майже не тріпоче
+            float amp = (0.02f + 0.11f * speed01 + 0.06f * wind) * t * (1f - 0.6f * dive * open);
             for (int c = 0; c < COLS; c++) {
                 float s = c / (float) (COLS - 1) * 2f - 1f;
                 float edge = 0.6f + 0.4f * Math.abs(s);
@@ -81,7 +91,9 @@ public final class CapeMesh implements Disposable {
                 float x = s * halfWidth
                     - lateral * t * t * 0.38f
                     + MathUtils.sin(time * 1.3f + t * 2f) * 0.05f * wind * t;
-                float y = SHOULDER_Y - d * cosPhi + open * 0.24f * s * s * t;
+                // кінчики крил: базовий вигин, змах, здіймання в кабруванні та перекіс у віражі
+                float wing = open * t * (0.24f * s * s + flap * 0.26f * s * s + flare * 0.18f * s * s - bank * 0.20f * s);
+                float y = SHOULDER_Y - d * cosPhi + wing;
                 float z = BACK_Z - d * sinPhi + (1f - open) * s * s * 0.13f * (1f - 0.5f * t);
                 // зміщення хвилі вздовж нормалі полотнища (0, sin, -cos)
                 y += sinPhi * disp;

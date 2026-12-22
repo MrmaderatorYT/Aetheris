@@ -71,12 +71,63 @@ public final class Atmosphere {
         0.34f, 0.36f, 0.66f, 0.08f, 0.08f, 0.24f, 0.40f, 0.42f, 0.72f, 0.12f, 0.12f, 0.32f},
         0.0024f, 1f, 0.5f, 1f, 0.9f);
 
+    /** Велика земля: ясний ранок, прозоре повітря, далекий обрій. */
+    public static final Atmosphere LAND = of(new float[] {
+        0.80f, 0.87f, 0.93f, 0.52f, 0.74f, 0.95f, 0.20f, 0.44f, 0.86f, 1.00f, 0.93f, 0.80f,
+        0.92f, 0.86f, 0.72f, 0.40f, 0.46f, 0.58f, 0.30f, 0.32f, 0.28f,
+        0.93f, 0.95f, 0.98f, 0.62f, 0.72f, 0.88f, 0.94f, 0.95f, 0.96f, 0.66f, 0.74f, 0.90f},
+        0.00085f, 0f, 1f, 0f, 0.35f);
+
     /** Відкрите небо між краями. */
     public static final Atmosphere OPEN = of(new float[] {
         0.90f, 0.76f, 0.74f, 0.80f, 0.62f, 0.80f, 0.28f, 0.40f, 0.80f, 1.00f, 0.84f, 0.70f,
         1.04f, 0.86f, 0.72f, 0.50f, 0.54f, 0.74f, 0.40f, 0.32f, 0.36f,
         0.93f, 0.82f, 0.82f, 0.64f, 0.56f, 0.76f, 0.95f, 0.88f, 0.88f, 0.72f, 0.64f, 0.84f},
         0.0013f, 0.05f, 1f, 0f, 0.5f);
+
+    /** Пробуджений варіант атмосфери: нове небо, яскравіше світло, прозоріше повітря. */
+    private static Atmosphere awake(Atmosphere base, float[] sky, float sunMul, float ambMul, float fogMul,
+                                    float stars, float sunDisc, float aurora, float bloom) {
+        Atmosphere a = new Atmosphere().set(base);
+        a.horizon.set(sky[0], sky[1], sky[2], 1f);
+        a.mid.set(sky[3], sky[4], sky[5], 1f);
+        a.zenith.set(sky[6], sky[7], sky[8], 1f);
+        a.sun.mul(sunMul, sunMul, sunMul, 1f);
+        a.skyAmb.mul(ambMul, ambMul, ambMul, 1f);
+        a.groundAmb.mul(ambMul, ambMul, ambMul, 1f);
+        a.fogDensity *= fogMul;
+        a.stars = stars;
+        a.sunDisc = sunDisc;
+        a.aurora = aurora;
+        a.bloom = bloom;
+        return a;
+    }
+
+    /** Луки: рожевий світанок стає золотим ранком із блакитним небом. */
+    public static final Atmosphere DAWN_AWAKE = awake(DAWN,
+        new float[] {1.00f, 0.86f, 0.66f, 0.66f, 0.80f, 0.96f, 0.22f, 0.46f, 0.90f}, 1.12f, 1.12f, 0.7f, 0f, 1.2f, 0f, 0.6f);
+    /** Висоти: глибша синява й денне мерехтіння сяйва. */
+    public static final Atmosphere DAY_AWAKE = awake(DAY,
+        new float[] {0.80f, 0.93f, 1.00f, 0.40f, 0.70f, 1.00f, 0.10f, 0.34f, 0.86f}, 1.12f, 1.10f, 0.7f, 0f, 1.2f, 0.3f, 0.45f);
+    /** Ліс: імла рідшає, крізь крони пробивається світло. */
+    public static final Atmosphere GROVE_AWAKE = awake(GROVE,
+        new float[] {0.36f, 0.64f, 0.58f, 0.20f, 0.46f, 0.50f, 0.08f, 0.22f, 0.32f}, 1.40f, 1.35f, 0.6f, 0.2f, 0.6f, 0.3f, 0.9f);
+    /** Руїни: захід переходить у золоту годину з першими зорями. */
+    public static final Atmosphere EMBER_AWAKE = awake(EMBER,
+        new float[] {1.00f, 0.74f, 0.44f, 0.86f, 0.44f, 0.50f, 0.22f, 0.16f, 0.46f}, 1.05f, 1.15f, 0.7f, 0.45f, 1.4f, 0f, 0.7f);
+    /** Скелі: небо спалахує зорями й потужним сяйвом. */
+    public static final Atmosphere NIGHT_AWAKE = awake(NIGHT,
+        new float[] {0.26f, 0.28f, 0.60f, 0.12f, 0.12f, 0.40f, 0.03f, 0.03f, 0.14f}, 1.50f, 1.40f, 0.7f, 1.7f, 0.8f, 2.2f, 1.0f);
+
+    public static Atmosphere awakeFor(int biome) {
+        switch (biome) {
+            case Island.SKYFIELD: return DAY_AWAKE;
+            case Island.GROVE: return GROVE_AWAKE;
+            case Island.EMBER: return EMBER_AWAKE;
+            case Island.NIGHT: return NIGHT_AWAKE;
+            default: return DAWN_AWAKE;
+        }
+    }
 
     public static Atmosphere forBiome(int biome) {
         switch (biome) {

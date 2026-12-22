@@ -59,7 +59,7 @@ public class AetherisGame extends ApplicationAdapter {
     // ------------------------------------------------------------------ константи
     private static final long SEED = 20261121L;
     /** Версія світу для збережень: змінюється разом із генератором, щоб старий прогрес не ліг на новий світ. */
-    private static final int SAVE_VERSION = 4;
+    private static final int SAVE_VERSION = 5;
     private static final float CAM_FAR = 2600f;
 
     private static final float GRAVITY = 24f;
@@ -71,6 +71,9 @@ public class AetherisGame extends ApplicationAdapter {
     private static final float DASH_VELOCITY = 16f;
     private static final float DASH_COST = 25f;
     private static final float CLIMB_SPEED = 3.4f;
+    /** Здібності відкриваються за зібрані кристали. */
+    private static final int SWIFT_CLIMB_AT = 2, DOUBLE_DASH_AT = 4, HOVER_AT = 6;
+    private static final float DASH_RECHARGE = 1.3f;
     private static final float BASE_ENERGY = 100f;
     private static final float ENERGY_PER_LEVEL = 25f;
     private static final int SPARKS_PER_LEVEL = 25;
@@ -88,6 +91,9 @@ public class AetherisGame extends ApplicationAdapter {
     private static final byte K_NORMAL = 0, K_HOMING = 1, K_STREAK = 2, K_RISING = 3, K_DRIFT = 4;
 
     private enum State {PLAYING, WON}
+
+    /** Як починається гра: продовжити збережену, нова, пісочниця або Острів порталів (стартове місце). */
+    private static final int MODE_CONTINUE = 0, MODE_NEW = 1, MODE_SANDBOX = 2, MODE_HUB = 3, MODE_LAND = 4;
 
     private static final class Crystal {
         final Vector3 pos = new Vector3();
@@ -169,6 +175,55 @@ public class AetherisGame extends ApplicationAdapter {
     private float shake;
     private float fpsLogTimer = 10f;
 
+    // ------------------------------------------------------------------ пробудження країв, здібності, духи, істоти
+    /** Якому краю належить кожен кристал; скільки кристалів у краї; наскільки край пробуджено (0..1, плавно). */
+    private int[] crystalRealm, realmCrystals;
+    private float[] realmAwake;
+    private float ambientAwake;
+    private float dashCharges = 1f;
+    private boolean hovering;
+    /** Пісочниця: плащ максимального рівня, усі здібності, довгий політ; прогрес і рекорди не пишуться. */
+    private boolean sandbox;
+    /** Гравець на Острові порталів: режим обирається входом у портал; тут діють правила пісочниці. */
+    private boolean hub;
+    private boolean hubHasSave;
+    /** Гравець на Великій землі: окрема карта з маяками, правила польоту — як у пісочниці. */
+    private boolean land;
+    private boolean[] beaconFound;
+    private int beaconsFound;
+    /** Перешкода, по якій лізе персонаж (копія: перешкоди Великої землі живуть у тимчасовому буфері). */
+    private float climbX, climbZ, climbR, climbTop;
+    private boolean climbStand;
+    private int hubChoice = -1;
+    private float hubTransition;
+    private BitmapFont worldFont;
+    private float worldScale;
+    private com.badlogic.gdx.graphics.g2d.SpriteBatch worldBatch;
+    private final String[] boardLines = new String[4 + Records.CATEGORIES * Records.ROWS];
+    private String hubStoryTitle = "", hubStoryNote = "", hubLandNote = "";
+    private static final Color TEXT_GOLD = new Color(1f, 0.86f, 0.5f, 1f), TEXT_DIM = new Color(1f, 1f, 1f, 0.5f);
+    private static final float[][] PORTAL_TINTS = {{1f, 0.74f, 0.34f}, {0.25f, 0.88f, 1f}, {1f, 0.30f, 0.42f}, {0.42f, 1f, 0.40f}};
+    private final Array<Actor> hudActors = new Array<Actor>();
+    private boolean rayHintShown;
+    private boolean[] spiritFound;
+    private Vector3[] companion;
+    private final Array<ModelInstance> spiritInstances = new Array<ModelInstance>();
+    private int spiritsFound;
+    private Creatures creatures;
+    // Велика земля: мешканці, отари й млини; птахи над містечками; відвідані містечка
+    private LandLife landLife;
+    private Creatures landBirds;
+    private boolean[] townFound;
+    private int townsFound, townInside = -1;
+    private float smokeAcc;
+    private boolean pulseCall, landAtSpawn, caveHintShown, swimming;
+    private int lakeInside = -1;
+    private float swimAcc, hutSmokeAcc;
+    private ShaderProgram creatureShader, waterShader;
+    private float rayTrailAcc, raySparkAcc, tipTrailAcc;
+    /** Пози польоту: фаза й розмах змаху, пікірування, кабрування, зависання. */
+    private float flapPhase, flapAmount, diveWeight, flareWeight, hoverWeight;
+
     // ------------------------------------------------------------------ анімація персонажа
     private float debugStickX, debugStickY, camBaseDistance = 9.5f;
     private int propHits;
@@ -217,7 +272,8 @@ public class AetherisGame extends ApplicationAdapter {
     private Image flyImage, pulseImage;
     private Label flyLabel, pulseLabel;
     private Image energyBack, energyFill, fadeImage;
-    private Label crystalLabel, sparkLabel, messageLabel, energyLabel, timerLabel, bannerLabel;
+    private Label crystalLabel, sparkLabel, spiritLabel, messageLabel, energyLabel, timerLabel, bannerLabel;
+    private int shownSpirits = -1;
     private boolean flyHeld, flyJustPressed, pulseRequested;
     private boolean keyFlyWasDown;
     private float messageTimer, bannerTimer;
@@ -229,8 +285,27 @@ public class AetherisGame extends ApplicationAdapter {
     private final Matrix4 tmpMat = new Matrix4();
     private final Random fxRandom = new Random();
 
+    private String startMode;
+
     public AetherisGame() {
         this(null);
+    }
+
+    /** Режим, у якому гра стартує замість Острова порталів: "land" або "sandbox" (лише для перевірки збірки). */
+    public void setStartMode(String mode) {
+        startMode = mode;
+    }
+
+    private int startTown = -1, startHut = -1;
+
+    /** Разом із режимом "land": одразу стати біля хатинки з цим номером (перші — рибальські, на озерах). */
+    public void setStartHut(int index) {
+        startHut = index;
+    }
+
+    /** Разом із режимом "land": одразу стати на вулиці містечка з цим номером (лише для перевірки збірки). */
+    public void setStartTown(int index) {
+        startTown = index;
     }
 
     /** @param rasterizer растеризатор системного шрифту платформи (для кирилиці); null — лише вбудований латинський шрифт. */
@@ -274,6 +349,8 @@ public class AetherisGame extends ApplicationAdapter {
         ringShader = Shaders.compile("ring", Shaders.FX_VERT, Shaders.RING_FRAG);
         portalShader = Shaders.compile("portal", Shaders.FX_VERT, Shaders.PORTAL_FRAG);
         glowShader = Shaders.compile("glow", Shaders.GLOW_VERT, Shaders.GLOW_FRAG);
+        creatureShader = Shaders.compile("creature", Shaders.CREATURE_VERT, Shaders.CREATURE_FRAG);
+        waterShader = Shaders.compile("water", Shaders.WATER_VERT, Shaders.WATER_FRAG);
 
         skyMesh = MeshFactory.buildSkyBox();
         quadMesh = MeshFactory.buildQuad();
@@ -302,6 +379,46 @@ public class AetherisGame extends ApplicationAdapter {
             crystals.add(crystal);
         }
 
+        // кожен кристал належить найближчому краю: зібрані кристали пробуджують саме його
+        int realmCount = world.realms.size;
+        crystalRealm = new int[crystals.size];
+        realmCrystals = new int[realmCount];
+        realmAwake = new float[realmCount];
+        for (int i = 0; i < crystals.size; i++) {
+            Vector3 c = crystals.get(i).pos;
+            float bestDist = Float.MAX_VALUE;
+            for (int r = 0; r < realmCount; r++) {
+                Island realm = world.realms.get(r);
+                float d = Vector3.dst2(c.x, 0f, c.z, realm.cx, 0f, realm.cz);
+                if (d < bestDist) {
+                    bestDist = d;
+                    crystalRealm[i] = r;
+                }
+            }
+            realmCrystals[crystalRealm[i]]++;
+        }
+
+        Model spiritModel = MeshFactory.buildSpirit();
+        disposables.add(spiritModel);
+        spiritFound = new boolean[world.spirits.size];
+        companion = new Vector3[world.spirits.size];
+        for (int i = 0; i < world.spirits.size; i++) {
+            spiritInstances.add(new ModelInstance(spiritModel));
+            companion[i] = new Vector3(world.spirits.get(i));
+        }
+        creatures = new Creatures(world, SEED + 9);
+        beaconFound = new boolean[world.land.beacons.size];
+        townFound = new boolean[world.land.towns.size];
+        landLife = new LandLife(world.land, SEED + 21);
+        float[] flockCenters = new float[world.land.towns.size * 3];
+        for (int i = 0; i < world.land.towns.size; i++) {
+            Land.Town town = world.land.towns.get(i);
+            flockCenters[i * 3] = town.x;
+            flockCenters[i * 3 + 1] = town.y;
+            flockCenters[i * 3 + 2] = town.z;
+        }
+        landBirds = new Creatures(flockCenters, SEED + 22);
+
         Model characterModel = MeshFactory.buildCharacter();
         disposables.add(characterModel);
         playerInstance = new ModelInstance(characterModel);
@@ -319,7 +436,8 @@ public class AetherisGame extends ApplicationAdapter {
         buildHud();
         sfx = new Sfx();
         sfx.setEnabled(soundOn);
-        resetGame(false);
+        // звичайний запуск починається з Острова порталів; лаунчер може попросити одразу інший режим (для перевірки)
+        resetGame("land".equals(startMode) ? MODE_LAND : "sandbox".equals(startMode) ? MODE_SANDBOX : MODE_HUB);
     }
 
     @Override
@@ -338,6 +456,8 @@ public class AetherisGame extends ApplicationAdapter {
     public void pause() {
         if (sfx != null) sfx.pause();
         if (state == State.PLAYING && world != null) saveRun();
+        if (land && world != null) saveLand();
+        flyHeld = false;
     }
 
     @Override
@@ -361,6 +481,8 @@ public class AetherisGame extends ApplicationAdapter {
                 updateWin(dt);
             }
             updateWorld(dt);
+            if (hub && state == State.PLAYING) updateHub(dt);
+            if (land && state == State.PLAYING) updateLand(dt);
             updateParticles(dt);
             saveTimer -= dt;
             if (saveDirty && saveTimer <= 0f && state == State.PLAYING) saveRun();
@@ -368,10 +490,13 @@ public class AetherisGame extends ApplicationAdapter {
             flyJustPressed = false;
             pulseRequested = false;
         }
+        // Велика земля добудовує по шматку за кадр там, куди рухається гравець
+        if (land) world.land.update(pos, visibleDistance, 1);
         updateAtmosphere(paused ? 0f : dt);
         updateCamera(paused ? 0f : dt);
         updateHud(dt);
         sfx.update(dt, paused ? 0f : MathUtils.clamp(vel.len() / 34f, 0f, 1f), !grounded && !paused);
+        sfx.music(dt, paused ? 0f : MathUtils.clamp(vel.len() / 30f, 0f, 1f), ambientBiome, ambientAwake, !grounded);
 
         draw();
 
@@ -394,6 +519,11 @@ public class AetherisGame extends ApplicationAdapter {
         ringShader.dispose();
         portalShader.dispose();
         glowShader.dispose();
+        creatureShader.dispose();
+        waterShader.dispose();
+        creatures.dispose();
+        landLife.dispose();
+        landBirds.dispose();
         skyMesh.dispose();
         quadMesh.dispose();
         sphereMesh.dispose();
@@ -406,6 +536,8 @@ public class AetherisGame extends ApplicationAdapter {
         stage.dispose();
         font.dispose();
         bigFont.dispose();
+        worldFont.dispose();
+        worldBatch.dispose();
         for (Disposable d : disposables) d.dispose();
         disposables.clear();
     }
@@ -413,7 +545,13 @@ public class AetherisGame extends ApplicationAdapter {
     // ================================================================== НОВА ГРА / ЗБЕРЕЖЕННЯ
 
     /** @param fresh true — почати з нуля (старий прогрес стирається); false — спробувати продовжити збережену гру. */
-    private void resetGame(boolean fresh) {
+    private void resetGame(int mode) {
+        boolean fresh = mode != MODE_CONTINUE;
+        hub = mode == MODE_HUB;
+        land = mode == MODE_LAND;
+        sandbox = mode == MODE_SANDBOX || hub || land;
+        Vector3 start = hub ? world.hubSpawn : land ? world.land.spawn : world.spawn;
+        if (!land) world.land.unload();
         for (Crystal crystal : crystals) {
             crystal.collected = false;
             crystal.beacon = 0f;
@@ -435,14 +573,55 @@ public class AetherisGame extends ApplicationAdapter {
         cloakLevel = 0;
         playTime = 0f;
         crystalsRecorded = sparksRecorded = allRecorded = false;
-        shownCollected = shownSparks = shownLevel = shownSeconds = -1;
+        shownCollected = shownSparks = shownLevel = shownSeconds = shownSpirits = -1;
+        spiritsFound = 0;
+        for (int i = 0; i < spiritFound.length; i++) spiritFound[i] = false;
+        for (int i = 0; i < realmAwake.length; i++) realmAwake[i] = 0f;
+        dashCharges = 1f;
+        hovering = false;
+        rayHintShown = false;
         portalOpen = false;
         portalAnim = 0f;
         pulseActive = false;
         pulseCooldown = 0f;
         energy = 60f;
-        pos.set(world.spawn);
-        lastSafe.set(world.spawn);
+        pos.set(start);
+        if (land) {
+            // прогрес Великої землі: запалені маяки й місце, де гравець був востаннє
+            int mask = prefs.getInteger("land_found", 0);
+            beaconsFound = 0;
+            for (int i = 0; i < beaconFound.length; i++) {
+                beaconFound[i] = (mask & (1 << i)) != 0;
+                if (beaconFound[i]) beaconsFound++;
+            }
+            int townMask = prefs.getInteger("land_towns", 0);
+            townsFound = 0;
+            for (int i = 0; i < townFound.length; i++) {
+                townFound[i] = (townMask & (1 << i)) != 0;
+                if (townFound[i]) townsFound++;
+            }
+            townInside = -1;
+            lakeInside = -1;
+            swimming = false;
+            landLife.reset();
+            float lx = prefs.getFloat("land_x", start.x), lz = prefs.getFloat("land_z", start.z);
+            if (world.land.contains(lx, lz) && world.land.height(lx, lz) > World.SEA_Y + 20f) {
+                pos.set(lx, world.land.height(lx, lz), lz);
+            }
+            if (startTown >= 0 && startTown < world.land.towns.size) {
+                Land.Town town = world.land.towns.get(startTown);
+                pos.set(town.x - town.dirX * 18f, town.y, town.z - town.dirZ * 18f);
+                startTown = -1;
+            }
+            if (startHut >= 0 && startHut < world.land.hutCount()) {
+                world.land.hutLamp(startHut, pos);
+                pos.y = world.land.height(pos.x, pos.z);
+                startHut = -1;
+            }
+            landAtSpawn = pos.dst2(start) < 4f;
+            world.land.buildAround(pos, CAM_FAR);
+        }
+        lastSafe.set(pos);
         vel.setZero();
         grounded = true;
         gliding = false;
@@ -453,6 +632,12 @@ public class AetherisGame extends ApplicationAdapter {
         boostVy = 0f;
         camYaw = MathUtils.PI;
         camPitch = 0.3f;
+        if (land && landAtSpawn) {
+            // перша поява на землі: гравець і камера дивляться на містечко попереду
+            yaw = world.land.spawnYaw;
+            camYaw = yaw + MathUtils.PI;
+            camPitch = 0.22f;
+        }
         state = State.PLAYING;
         stateTime = 0f;
         whiteFade = 1f;
@@ -461,12 +646,288 @@ public class AetherisGame extends ApplicationAdapter {
         atmReady = false;
 
         boolean restored = !fresh && loadRun();
-        if (fresh) clearRun();
+        // збережена гра: краї одразу в тому стані, до якого їх довели, без повторної анімації пробудження
+        for (int r = 0; r < realmAwake.length; r++) realmAwake[r] = awakeGoal(r);
+        if (restored) rayHintShown = true;
+        if (mode == MODE_NEW) clearRun();
+        if (sandbox) {
+            cloakLevel = MAX_CLOAK_LEVEL;
+            energy = maxEnergy();
+            flightHintShown = skimHintShown = climbHintShown = rayHintShown = true;
+        }
         camTarget.set(pos.x, pos.y + 1.5f, pos.z);
-        showMessage(restored ? Text.WELCOME_BACK.get() : Text.INTRO.get(), restored ? 4f : 9f);
+        setHudVisible(true);
+        menu.hide();
+        hubChoice = -1;
+        hubTransition = 0f;
+        camBaseDistance = hub ? 17f : 9.5f;
+        if (hub) {
+            // на острові камера стоїть далі й вище — у кадр потрапляють усі чотири арки
+            camDistance = 17f;
+            camPitch = 0.36f;
+        }
+        if (land) {
+            spiritLabel.setVisible(false);
+            timerLabel.setVisible(false);
+            bannerLabel.setText(Text.LAND_NAME.get());
+            bannerTimer = 5f;
+            showMessage(Text.LAND_HINT.get(beaconFound.length), 12f);
+            return;
+        }
+        if (hub) {
+            // на Острові порталів лічильники гри та "Крик" ні до чого
+            crystalLabel.setVisible(false);
+            sparkLabel.setVisible(false);
+            spiritLabel.setVisible(false);
+            timerLabel.setVisible(false);
+            pulseButton.setVisible(false);
+            refreshHubTexts();
+            bannerLabel.setText(Text.HUB_NAME.get());
+            bannerTimer = 4.5f;
+            showMessage(Text.HUB_HINT.get(), 10f);
+        } else {
+            showMessage(sandbox ? Text.SANDBOX_HINT.get() : restored ? Text.WELCOME_BACK.get() : Text.INTRO.get(),
+                restored ? 4f : 9f);
+        }
+    }
+
+    /** Написи над порталами та рядки плити рекордів (оновлюються при вході на острів і зміні мови). */
+    private void refreshHubTexts() {
+        hubHasSave = hasSave();
+        hubStoryTitle = hubHasSave ? Text.PORTAL_CONTINUE.get() : Text.PORTAL_NEW.get();
+        if (hubHasSave) {
+            hubStoryNote = Text.PORTAL_SAVED.get(Records.formatTime(prefs.getFloat("run_time", 0f)),
+                Integer.bitCount(prefs.getInteger("run_crystals", 0)), crystals.size);
+        } else {
+            hubStoryNote = "";
+        }
+        hubLandNote = Text.PORTAL_LAND_NOTE.get(Integer.bitCount(prefs.getInteger("land_found", 0)), world.land.beacons.size);
+        int n = 0;
+        boardLines[n++] = Text.LEADERBOARD.get();
+        boardLines[n++] = Text.COL_CRYSTALS.get();
+        boardLines[n++] = Text.COL_SPARKS.get();
+        boardLines[n++] = Text.COL_ALL.get();
+        for (int c = 0; c < Records.CATEGORIES; c++) {
+            for (int r = 0; r < Records.ROWS; r++) {
+                boardLines[n++] = (r + 1) + ".  " + (r < records.count(c) ? Records.formatTime(records.time(c, r)) : Text.EMPTY_ROW.get());
+            }
+        }
+    }
+
+    private void saveLand() {
+        int mask = 0;
+        for (int i = 0; i < beaconFound.length; i++) if (beaconFound[i]) mask |= 1 << i;
+        prefs.putInteger("land_found", mask);
+        int townMask = 0;
+        for (int i = 0; i < townFound.length; i++) if (townFound[i]) townMask |= 1 << i;
+        prefs.putInteger("land_towns", townMask);
+        prefs.putFloat("land_x", lastSafe.x);
+        prefs.putFloat("land_z", lastSafe.z);
+        prefs.flush();
+    }
+
+    /** Велика земля: маяк запалюється, коли гравець дістається до нього. */
+    private void updateLand(float dt) {
+        Array<Vector3> beacons = world.land.beacons;
+        for (int i = 0; i < beacons.size; i++) {
+            if (beaconFound[i]) continue;
+            Vector3 b = beacons.get(i);
+            float dx = pos.x - b.x, dz = pos.z - b.z;
+            if (dx * dx + dz * dz > 8f * 8f || Math.abs(pos.y - b.y - 4f) > 14f) continue;
+            beaconFound[i] = true;
+            beaconsFound++;
+            shownCollected = -1;
+            energy = maxEnergy();
+            dashFlash = 1f;
+            sfx.chord();
+            burst(b.x, b.y + 10f, b.z, 90, 14f, 0.5f, 1f, 0.90f, 0.6f, 2f);
+            showMessage(beaconsFound >= beacons.size ? Text.BEACONS_ALL.get() : Text.BEACON_FOUND.get(beaconsFound, beacons.size), 6f);
+            saveLand();
+        }
+
+        // ---- містечка: назва на вході, нове містечко — на мапу
+        Land map = world.land;
+        int inside = map.townAt(pos.x, pos.z, 4f);
+        if (inside >= 0 && pos.y - map.towns.get(inside).y > 45f) inside = -1;      // високо над дахами — ще не "в містечку"
+        if (inside != townInside) {
+            townInside = inside;
+            if (inside >= 0) {
+                String name = map.townName(inside, Text.lang == Text.Lang.UK);
+                bannerLabel.setText(name);
+                bannerTimer = 4.5f;
+                if (!townFound[inside]) {
+                    townFound[inside] = true;
+                    townsFound++;
+                    energy = maxEnergy();
+                    sfx.chord();
+                    showMessage(Text.TOWN_FOUND.get(name, townsFound, townFound.length), 6f);
+                    saveLand();
+                } else {
+                    sfx.chime(2, 0.3f);
+                }
+            }
+        }
+
+        // ---- озера: назва на березі; у воді гравець пливе, лишаючи бризки
+        int lakeNow = map.lakeAt(pos.x, pos.z, 8f);
+        if (lakeNow >= 0 && pos.y - map.lakes.get(lakeNow).level > 30f) lakeNow = -1;
+        if (lakeNow != lakeInside) {
+            lakeInside = lakeNow;
+            if (lakeNow >= 0) {
+                bannerLabel.setText(map.lakeName(lakeNow, Text.lang == Text.Lang.UK));
+                bannerTimer = 4f;
+                sfx.chime(4, 0.25f);
+            }
+        }
+        float waterY = map.waterLevel(pos.x, pos.z);
+        swimming = grounded && waterY > pos.y + 0.4f;
+        if (swimming) {
+            float hs = (float) Math.sqrt(vel.x * vel.x + vel.z * vel.z);
+            swimAcc += dt * (1.5f + hs * 1.6f);
+            while (swimAcc >= 1f) {
+                swimAcc -= 1f;
+                float a = fxRandom.nextFloat() * MathUtils.PI2, r = 0.5f + fxRandom.nextFloat() * 0.7f;
+                spawn(pos.x + MathUtils.cos(a) * r, waterY + 0.05f, pos.z + MathUtils.sin(a) * r,
+                    MathUtils.cos(a) * 1.1f, 0.5f, MathUtils.sin(a) * 1.1f, 0.7f, 0.12f, 0.85f, 0.95f, 1f, K_NORMAL);
+            }
+        }
+
+        // ---- дим із хатинок поблизу
+        hutSmokeAcc += dt * 3f;
+        if (hutSmokeAcc >= 1f) {
+            hutSmokeAcc -= 1f;
+            for (int i = 0; i < map.hutCount(); i++) {
+                map.hutChimney(i, tmp);
+                if (tmp.dst2(pos) > 300f * 300f) continue;
+                spawn(tmp.x, tmp.y, tmp.z, 0.5f, 1.2f, 0.2f, 3.6f, 0.4f, 0.60f, 0.60f, 0.68f, K_DRIFT);
+            }
+        }
+
+        // ---- мешканці, отари, птахи над дахами
+        landLife.update(dt, pos, pulseCall);
+        pulseCall = false;
+        if (landLife.consumeGreeting()) {
+            sfx.chime(fxRandom.nextInt(5), 0.3f);
+            burst(pos.x, pos.y + 2.3f, pos.z, 7, 1.6f, 0.1f, 1f, 0.82f, 0.6f, 0.9f);
+        }
+        landBirds.update(dt, time, playerCenter, vel, gliding);
+
+        // ---- дим із димарів містечка, біля якого гравець
+        int active = landLife.activeTown();
+        if (active >= 0 && map.towns.get(active).houses > 0) {
+            Land.Town town = map.towns.get(active);
+            smokeAcc += dt * 10f;
+            while (smokeAcc >= 1f) {
+                smokeAcc -= 1f;
+                int h = fxRandom.nextInt(town.houses);
+                if (h % 3 == 2) continue;                                             // топлять не в кожній хаті
+                map.chimney(town, h, tmp);
+                spawn(tmp.x, tmp.y, tmp.z, 0.55f, 1.3f, 0.25f, 3.4f, 0.4f, 0.60f, 0.60f, 0.68f, K_DRIFT);
+            }
+        }
+    }
+
+    protected Vector3 debugTown(int index) {
+        Land.Town town = world.land.towns.get(index);
+        return new Vector3(town.x - town.dirX * 18f, town.y, town.z - town.dirZ * 18f);
+    }
+
+    protected Vector3 debugHouse(int town, int house) {
+        Land.Town t = world.land.towns.get(town);
+        return new Vector3(t.hx[house], t.y, t.hz[house]);
+    }
+
+    protected Vector3 debugLake(int index) {
+        Land.Lake lake = world.land.lakes.get(index);
+        return new Vector3(lake.x, lake.level, lake.z);
+    }
+
+    protected Vector3 debugHut(int index) {
+        return world.land.hutLamp(index, new Vector3());
+    }
+
+    /** Середина відрізка річки з цим номером (номери йдуть підряд від витоку першої річки); null, якщо такого немає. */
+    protected Vector3 debugRiver(int segment) {
+        com.badlogic.gdx.utils.FloatArray r = world.land.rivers;
+        if (segment * 12 + 11 >= r.size) return null;
+        int o = segment * 12;
+        return new Vector3((r.get(o) + r.get(o + 2)) * 0.5f, r.get(o + 4), (r.get(o + 1) + r.get(o + 3)) * 0.5f);
+    }
+
+    protected String debugLandInfo() {
+        Land map = world.land;
+        StringBuilder sb = new StringBuilder("LAND towns " + map.towns.size + " lakes " + map.lakes.size + " riverSegments " + map.rivers.size / 12
+            + " decks " + map.decks.size / 10 + " huts " + map.hutCount());
+        for (int o = 0; o < map.decks.size; o += 10) {
+            sb.append(map.decks.get(o + 9) == 0f ? " bridge(" : " pier(").append((int) map.decks.get(o)).append(',').append((int) map.decks.get(o + 1)).append(')');
+        }
+        return sb.toString();
+    }
+
+    protected Vector3 debugCave(int index) {
+        Land.Cave cave = world.land.caves.get(index);
+        return new Vector3(cave.x, cave.surfaceY, cave.z);
+    }
+
+    /** Переносить до найближчої отари (за ~17 м від неї); false, якщо отар поблизу немає. */
+    protected boolean debugHerd() {
+        Vector3 c = new Vector3();
+        if (!landLife.nearestHerd(pos, c)) return false;
+        debugTeleport(c.x + 17f, c.y + 0.5f, c.z + 4f);
+        return true;
+    }
+
+    /** Острів порталів: вхід у портал запускає обраний режим; хто відлетів надто далеко — повертається. */
+    private void updateHub(float dt) {
+        Island isle = world.hub;
+        float dx = pos.x - isle.cx, dz = pos.z - isle.cz;
+        if (dx * dx + dz * dz > 170f * 170f || pos.y < isle.cy - 110f) {
+            pos.set(world.hubSpawn).add(0f, 0.5f, 0f);
+            vel.setZero();
+            boostVy = 0f;
+            grounded = false;
+            gliding = false;
+            climbIndex = -1;
+            whiteFade = 1f;
+            camTarget.set(pos.x, pos.y + 1.5f, pos.z);
+            return;
+        }
+        if (hubChoice < 0) {
+            for (int k = 0; k < world.hubPortal.length; k++) {
+                if (playerCenter.dst2(world.hubPortal[k]) < 2.7f * 2.7f) {
+                    hubChoice = k;
+                    hubTransition = 0f;
+                    sfx.chord();
+                    float[] tint = PORTAL_TINTS[k];
+                    burst(playerCenter.x, playerCenter.y, playerCenter.z, 50, 9f, 0.45f, tint[0], tint[1], tint[2], 1.2f);
+                    break;
+                }
+            }
+            return;
+        }
+        // спалах світла — і гравець уже в обраному режимі
+        hubTransition += dt;
+        whiteFade = Math.min(1f, hubTransition * 2.2f);
+        if (hubTransition < 0.55f) return;
+        int choice = hubChoice;
+        hubChoice = -1;
+        if (choice == World.HUB_EXIT) Gdx.app.exit();
+        else if (choice == World.HUB_SANDBOX) resetGame(MODE_SANDBOX);
+        else if (choice == World.HUB_LAND) resetGame(MODE_LAND);
+        else resetGame(hubHasSave ? MODE_CONTINUE : MODE_NEW);
+    }
+
+    private boolean hasSave() {
+        return prefs.getInteger("run_v", 0) == SAVE_VERSION && prefs.getFloat("run_time", 0f) > 0f
+            && prefs.getString("run_sparks", "").length() == world.sparks.size;
+    }
+
+    private void setHudVisible(boolean visible) {
+        for (int i = 0; i < hudActors.size; i++) hudActors.get(i).setVisible(visible);
     }
 
     private void saveRun() {
+        if (sandbox) return; // пісочниця й Острів порталів не чіпають збережену гру
         StringBuilder bits = new StringBuilder(world.sparks.size);
         for (World.Spark spark : world.sparks) bits.append(spark.taken ? '1' : '0');
         int mask = 0;
@@ -476,6 +937,9 @@ public class AetherisGame extends ApplicationAdapter {
         prefs.putInteger("run_crystals", mask);
         prefs.putString("run_sparks", bits.toString());
         prefs.putInteger("run_rings", ringsPassed);
+        StringBuilder spiritBits = new StringBuilder(spiritFound.length);
+        for (boolean found : spiritFound) spiritBits.append(found ? '1' : '0');
+        prefs.putString("run_spirits", spiritBits.toString());
         prefs.putFloat("run_x", lastSafe.x);
         prefs.putFloat("run_y", lastSafe.y);
         prefs.putFloat("run_z", lastSafe.z);
@@ -505,6 +969,13 @@ public class AetherisGame extends ApplicationAdapter {
                 sparksCollected++;
             }
         }
+        String spiritBits = prefs.getString("run_spirits", "");
+        for (int i = 0; i < spiritFound.length && i < spiritBits.length(); i++) {
+            if (spiritBits.charAt(i) == '1') {
+                spiritFound[i] = true;
+                spiritsFound++;
+            }
+        }
         cloakLevel = Math.min(MAX_CLOAK_LEVEL, sparksCollected / SPARKS_PER_LEVEL);
         energy = maxEnergy();
         ringsPassed = prefs.getInteger("run_rings", 0);
@@ -530,6 +1001,7 @@ public class AetherisGame extends ApplicationAdapter {
         prefs.remove("run_crystals");
         prefs.remove("run_sparks");
         prefs.remove("run_rings");
+        prefs.remove("run_spirits");
         prefs.remove("run_x");
         prefs.remove("run_y");
         prefs.remove("run_z");
@@ -609,15 +1081,54 @@ public class AetherisGame extends ApplicationAdapter {
         Gdx.app.log("Aetheris", "climb target " + best + " radius " + c[best * 5 + 2] + " top " + c[best * 5 + 4] + " start " + pos);
     }
 
+    /** Збирає перші count кристалів, ніби гравець їх знайшов (пробудження країв, здібності). */
+    protected void debugCollect(int count) {
+        for (int i = 0; i < crystals.size && i < count; i++) {
+            if (!crystals.get(i).collected) collectCrystal(crystals.get(i));
+        }
+    }
+
+    /** Ставить гравця поруч зі скатом (трохи вище й позаду), обличчям у напрямку його руху. */
+    protected void debugRay(int index) {
+        debugTeleport(creatures.rayX[index] - creatures.rayDX[index] * 6f, creatures.rayY[index] + 3f,
+            creatures.rayZ[index] - creatures.rayDZ[index] * 6f);
+        yaw = MathUtils.atan2(creatures.rayDX[index], creatures.rayDZ[index]);
+        vel.set(creatures.rayDX[index] * 12f, 0f, creatures.rayDZ[index] * 12f);
+    }
+
+    protected Vector3 debugSpirit(int index) {
+        return new Vector3(world.spirits.get(index));
+    }
+
     protected void debugNewRun() {
-        resetGame(true);
+        resetGame(MODE_NEW);
+    }
+
+    protected void debugSandbox() {
+        resetGame(MODE_SANDBOX);
+    }
+
+    protected void debugHub() {
+        resetGame(MODE_HUB);
+    }
+
+    protected void debugLand() {
+        resetGame(MODE_LAND);
+    }
+
+    protected Vector3 debugBeacon(int index) {
+        return new Vector3(world.land.beacons.get(index));
+    }
+
+    protected Vector3 debugHubPortal(int index) {
+        return new Vector3(world.hubPortal[index]);
     }
 
     protected void debugLanguage(boolean ukrainian) {
         Text.lang = ukrainian && cyrillicAvailable ? Text.Lang.UK : Text.Lang.EN;
         applyLanguage();
         menu.rebuild();
-        showMessage(Text.INTRO.get(), 9f);
+        showMessage(hub ? Text.HUB_HINT.get() : land ? Text.LAND_HINT.get(beaconFound.length) : Text.INTRO.get(), 9f);
     }
 
     protected Vector3 debugRealmCenter(int index) {
@@ -633,7 +1144,9 @@ public class AetherisGame extends ApplicationAdapter {
         return "pos " + pos + " grounded " + grounded + " gliding " + gliding + " climb " + climbIndex + " propHits " + propHits
             + " crystals " + collected + "/" + crystals.size + " sparks " + sparksCollected + "/" + world.sparks.size
             + " realm " + currentRealm + " chunks " + world.chunks.size + " colliders " + world.colliderFlags.size
-            + " rings " + world.rings.size + " puffs " + world.puffs.size;
+            + " rings " + world.rings.size + " puffs " + world.puffs.size
+            + " spirits " + spiritsFound + "/" + world.spirits.size + " awake " + java.util.Arrays.toString(realmAwake)
+            + " hover " + hovering + " dashCharges " + dashCharges + " energy " + (int) energy;
     }
 
     protected void debugCamera(float yawRad, float pitchRad) {
@@ -643,7 +1156,7 @@ public class AetherisGame extends ApplicationAdapter {
     }
 
     private float maxEnergy() {
-        return BASE_ENERGY + cloakLevel * ENERGY_PER_LEVEL;
+        return BASE_ENERGY + cloakLevel * ENERGY_PER_LEVEL + spiritsFound * 4f;
     }
 
     // ================================================================== ГРАВЕЦЬ І ФІЗИКА ПОЛЬОТУ
@@ -684,6 +1197,9 @@ public class AetherisGame extends ApplicationAdapter {
         boolean pressed = flyJustPressed;
         flyJustPressed = false;
         float prevYaw = yaw;
+        // ривок має перепочинок; здібність "Подвійний ривок" дає другий заряд
+        float maxCharges = (sandbox || collected >= DOUBLE_DASH_AT) ? 2f : 1f;
+        dashCharges = grounded ? maxCharges : Math.min(maxCharges, dashCharges + dt / DASH_RECHARGE);
 
         if (climbIndex >= 0) {
             updateClimb(dt, wishX, wishZ, pressed);
@@ -695,7 +1211,8 @@ public class AetherisGame extends ApplicationAdapter {
                     grounded = false;
                     burst(pos.x, pos.y + 0.2f, pos.z, 8, 2.5f, 0.25f, 1f, 0.9f, 0.8f, 0.5f);
                     sfx.whoosh(0.25f, 1.4f);
-                } else if (energy >= DASH_COST) {
+                } else if (energy >= DASH_COST && dashCharges >= 1f) {
+                    dashCharges -= 1f;
                     energy -= DASH_COST;
                     vel.y = DASH_VELOCITY;
                     if (gliding) {
@@ -705,7 +1222,7 @@ public class AetherisGame extends ApplicationAdapter {
                     dashFlash = 1f;
                     burst(pos.x, pos.y + 0.6f, pos.z, 26, 6f, 0.4f, 1f, 0.85f, 0.5f, 0.8f);
                     sfx.whoosh(0.6f, 1f);
-                } else {
+                } else if (energy < DASH_COST) {
                     showMessage(Text.NO_ENERGY.get(), 2.5f);
                 }
             }
@@ -723,6 +1240,7 @@ public class AetherisGame extends ApplicationAdapter {
             }
             gliding = wantGlide;
             skimming = false;
+            hovering = false;
 
             if (gliding) {
                 // ---- модель ширяння: пікірування перетворює висоту на швидкість, кабрування — навпаки
@@ -731,10 +1249,17 @@ public class AetherisGame extends ApplicationAdapter {
                 float targetPitch = iy > 0f ? iy * 0.78f : iy * 0.5f;
                 glidePitch += (targetPitch - glidePitch) * Math.min(1f, 3.5f * dt);
                 float sinPitch = MathUtils.sin(glidePitch);
-                glideSpeed += (13f * sinPitch - 0.35f * (glideSpeed - GLIDE_CRUISE)) * dt;
-                glideSpeed = MathUtils.clamp(glideSpeed, 4f, GLIDE_MAX);
+                // здібність "Зависання": джойстик на себе на малій швидкості — плащ тримає на місці за рахунок енергії
+                hovering = (sandbox || collected >= HOVER_AT) && iy < -0.6f && glideSpeed < 10f && energy > 0f;
+                if (hovering) {
+                    glideSpeed += (1.2f - glideSpeed) * Math.min(1f, 2.5f * dt);
+                    energy = Math.max(0f, energy - (sandbox ? 2f : 7f) * dt);
+                } else {
+                    glideSpeed += (13f * sinPitch - 0.35f * (glideSpeed - GLIDE_CRUISE)) * dt;
+                }
+                glideSpeed = MathUtils.clamp(glideSpeed, hovering ? 1f : 4f, GLIDE_MAX);
                 // повільне зниження 0,7 м/с (спершу було 1,6): на крейсерській швидкості плащ несе ~18 м уперед на метр висоти
-                float sink = 0.7f + Math.max(0f, 9f - glideSpeed) * 0.45f; // на малій швидкості плащ "звалюється"
+                float sink = (hovering ? 0f : 0.7f + Math.max(0f, 9f - glideSpeed) * 0.45f) * (sandbox ? 0.4f : 1f); // на малій швидкості плащ "звалюється"
                 if (inUpdraft) boostVy += (15f - boostVy) * Math.min(1f, 3f * dt);
                 else if (boostVy > 0f) boostVy = Math.max(0f, boostVy - 11f * dt);
                 else boostVy = Math.min(0f, boostVy + 6f * dt);
@@ -743,21 +1268,21 @@ public class AetherisGame extends ApplicationAdapter {
                     glideSpeed = Math.max(5f, glideSpeed - 7f * dt);
                 }
                 float horizontal = glideSpeed * MathUtils.cos(glidePitch);
-                vel.set(MathUtils.sin(yaw) * horizontal, -glideSpeed * sinPitch - sink + boostVy, MathUtils.cos(yaw) * horizontal);
+                vel.set(MathUtils.sin(yaw) * horizontal, (hovering ? 0f : -glideSpeed * sinPitch) - sink + boostVy, MathUtils.cos(yaw) * horizontal);
 
                 // ---- ширяння над самою землею: плащ тримає на повітряній подушці, поки є енергія
                 if (iy <= 0.25f && energy > 0f) {
                     float below = pos.y - groundHeight(pos.x, pos.z, pos.y + 0.5f);
                     if (below < 2.4f) {
                         vel.y = Math.max(vel.y, (1.5f - below) * 5f);
-                        energy = Math.max(0f, energy - 3f * dt);
+                        energy = Math.max(0f, energy - (sandbox ? 0f : 3f) * dt);
                         skimming = true;
                     }
                 }
             } else {
                 // ---- рух по землі та звичайне падіння
                 bank += (0f - bank) * Math.min(1f, 5f * dt);
-                float maxSpeed = grounded ? RUN_SPEED : AIR_SPEED;
+                float maxSpeed = grounded ? (swimming && land ? RUN_SPEED * 0.6f : RUN_SPEED) : AIR_SPEED;
                 float blend = Math.min(1f, (grounded ? 14f : 2.2f) * dt);
                 float hs = (float) Math.sqrt(vel.x * vel.x + vel.z * vel.z);
                 // у повітрі набрану в польоті швидкість не гасимо миттєво
@@ -819,15 +1344,14 @@ public class AetherisGame extends ApplicationAdapter {
         capeLateral += (lateralTarget - capeLateral) * Math.min(1f, 6f * dt);
 
         if (grounded) energy += 12f * dt;
+        else if (sandbox) energy += 5f * dt; // у пісочниці плащ потроху заряджається й у повітрі
         if (pulseRequested && pulseCooldown <= 0f) startPulse();
         pulseRequested = false;
     }
 
     /** Лазіння по камені / колоні / стовбуру: тримай джойстик у бік перешкоди; ПОЛІТ — відштовхнутися. */
     private void updateClimb(float dt, float wishX, float wishZ, boolean jumpPressed) {
-        float[] c = world.colliders.items;
-        int o = climbIndex * 5;
-        float cx = c[o], cz = c[o + 1], r = c[o + 2], top = c[o + 4];
+        float cx = climbX, cz = climbZ, r = climbR, top = climbTop;
         float dx = pos.x - cx, dz = pos.z - cz;
         float d = (float) Math.sqrt(dx * dx + dz * dz);
         float nx = d < 0.001f ? -MathUtils.sin(yaw) : dx / d;
@@ -851,8 +1375,9 @@ public class AetherisGame extends ApplicationAdapter {
         float reach = r + BODY_RADIUS;
         pos.x = cx + nx * reach;
         pos.z = cz + nz * reach;
-        pos.y += CLIMB_SPEED * dt;
-        vel.set(0f, CLIMB_SPEED, 0f);
+        float climbSpeed = CLIMB_SPEED * (sandbox || collected >= SWIFT_CLIMB_AT ? 2.2f : 1f);
+        pos.y += climbSpeed * dt;
+        vel.set(0f, climbSpeed, 0f);
         yaw = MathUtils.lerpAngle(yaw, MathUtils.atan2(-nx, -nz), Math.min(1f, 12f * dt));
         grounded = false;
         if (pos.y >= top) {
@@ -861,7 +1386,7 @@ public class AetherisGame extends ApplicationAdapter {
             pos.set(cx + nx * inner, top, cz + nz * inner);
             vel.setZero();
             climbIndex = -1;
-            grounded = (world.colliderFlags.get((o) / 5) & World.C_STAND) != 0;
+            grounded = climbStand;
             landSquash = 0.35f;
         }
     }
@@ -910,6 +1435,7 @@ public class AetherisGame extends ApplicationAdapter {
     /** Найвища поверхня острова під точкою, на яку можна стати з висоти fromY. */
     private float islandGround(float x, float z, float fromY) {
         float best = Float.NEGATIVE_INFINITY;
+        if (land && world.land.contains(x, z)) return world.land.groundAt(x, z, fromY, STEP_HEIGHT);
         Array<Island> islands = world.islands;
         for (int i = 0; i < islands.size; i++) {
             Island island = islands.get(i);
@@ -946,6 +1472,7 @@ public class AetherisGame extends ApplicationAdapter {
 
     /** Чи перебуває тіло гравця всередині об'єму острова (нижче поверхні, вище днища). */
     private boolean insideIsland(float x, float y, float z) {
+        if (land && world.land.contains(x, z)) return world.land.solidAt(x, y, z, PLAYER_HEIGHT, STEP_HEIGHT);
         Array<Island> islands = world.islands;
         for (int i = 0; i < islands.size; i++) {
             Island island = islands.get(i);
@@ -1009,6 +1536,11 @@ public class AetherisGame extends ApplicationAdapter {
             if (!gliding && climbIndex < 0 && (flags[k] & World.C_CLIMB) != 0
                 && -(wishX * nx + wishZ * nz) > 0.35f) {
                 climbIndex = k;
+                climbX = c[o];
+                climbZ = c[o + 1];
+                climbR = c[o + 2];
+                climbTop = top;
+                climbStand = standable;
             }
         }
     }
@@ -1021,7 +1553,7 @@ public class AetherisGame extends ApplicationAdapter {
         gliding = true;
         flyJustPressed = false;
         pulseRequested = false;
-        if (stateTime > 2.5f && Gdx.input.justTouched()) resetGame(true);
+        if (stateTime > 2.5f && Gdx.input.justTouched()) resetGame(MODE_HUB);
     }
 
     // ================================================================== АТМОСФЕРА КРАЇВ
@@ -1051,10 +1583,13 @@ public class AetherisGame extends ApplicationAdapter {
             Island realm = world.realms.get(i);
             float w = realmWeight[i] / norm;
             if (w <= 0f) continue;
-            atmTarget.addScaled(Atmosphere.forBiome(realm.biome), w);
+            float awake = Island.smooth(0f, 1f, realmAwake[i]);
+            atmTarget.addScaled(Atmosphere.forBiome(realm.biome), w * (1f - awake));
+            if (awake > 0f) atmTarget.addScaled(Atmosphere.awakeFor(realm.biome), w * awake);
             if (realm.biome == Island.GROVE) groveWeight = w;
         }
         if (open > 0f) atmTarget.addScaled(Atmosphere.OPEN, open / norm);
+        if (land) atmTarget.set(Atmosphere.LAND);
         if (!atmReady) {
             atm.set(atmTarget);
             atmReady = true;
@@ -1062,6 +1597,7 @@ public class AetherisGame extends ApplicationAdapter {
             atm.lerp(atmTarget, Math.min(1f, 1.8f * dt));
         }
         ambientBiome = bestWeight > 0.5f ? world.realms.get(best).biome : -1;
+        ambientAwake = bestWeight > 0.5f ? realmAwake[best] : 0f;
         // усе, що туман ховає більш ніж на 98%, можна не малювати
         visibleDistance = Math.min(CAM_FAR, 4f / Math.max(atm.fogDensity, 0.0005f));
 
@@ -1089,7 +1625,7 @@ public class AetherisGame extends ApplicationAdapter {
         float speed01 = MathUtils.clamp(speed / 30f, 0f, 1f);
         capeOpen += ((gliding ? 1f : 0f) - capeOpen) * Math.min(1f, 6f * dt);
         dashFlash = Math.max(0f, dashFlash - dt * 1.6f);
-        if (playing) whiteFade = Math.max(inCloud ? 0.12f : 0f, whiteFade - dt * 0.9f);
+        if (state != State.WON) whiteFade = Math.max(inCloud ? 0.12f : 0f, whiteFade - dt * 0.9f);
         pulseCooldown = Math.max(0f, pulseCooldown - dt);
         shake = Math.max(0f, shake - dt * 2f);
         ringComboTimer -= dt;
@@ -1139,6 +1675,33 @@ public class AetherisGame extends ApplicationAdapter {
         updraftSpawnAcc += dt * 16f;
         boolean spawnUpdraft = updraftSpawnAcc >= 1f;
         if (spawnUpdraft) updraftSpawnAcc -= 1f;
+        if (land) {
+            // печера "дихає": хто розкрив плащ, того вітер піднімає й підтягує до провалля; без плаща падаєш вільно
+            Land.Cave cave = world.land.caveAround(playerCenter.x, playerCenter.y, playerCenter.z);
+            if (cave == null) {
+                caveHintShown = false;
+            } else if (grounded && !caveHintShown && pos.y < cave.floorY + 1f) {
+                // щойно ступив на дно — підказуємо, як звідси вибратися
+                caveHintShown = true;
+                showMessage(Text.CAVE_HINT.get(), 8f);
+            }
+            if (cave != null) {
+                float r = world.land.caveDistance();
+                if (gliding) {
+                    inUpdraft = true;
+                    if (r > 5f && playerCenter.y < cave.surfaceY + 2f) {
+                        float pull = (r - 5f) / r * Math.min(1f, 1.6f * dt);
+                        pos.x += (cave.x - pos.x) * pull;
+                        pos.z += (cave.z - pos.z) * pull;
+                    }
+                }
+                if (spawnUpdraft) {
+                    float a = fxRandom.nextFloat() * MathUtils.PI2, pr = Land.CAVE_HOLE * (float) Math.sqrt(fxRandom.nextFloat());
+                    spawn(cave.x + MathUtils.cos(a) * pr, cave.floorY + fxRandom.nextFloat() * 30f, cave.z + MathUtils.sin(a) * pr,
+                        -MathUtils.sin(a) * 2f, 9f, MathUtils.cos(a) * 2f, 1.9f, 0.07f, 0.80f, 0.95f, 1f, K_RISING);
+                }
+            }
+        }
         Array<World.Updraft> updrafts = world.updrafts;
         for (int i = 0; i < updrafts.size; i++) {
             World.Updraft u = updrafts.get(i);
@@ -1226,7 +1789,7 @@ public class AetherisGame extends ApplicationAdapter {
 
         // ---- повітря краю: пилок, світлячки, жар, зоряний пил
         if (ambientBiome >= 0) {
-            ambientSpawnAcc += dt * (ambientBiome == Island.GROVE ? 22f : 12f);
+            ambientSpawnAcc += dt * (ambientBiome == Island.GROVE ? 22f : 12f) * (1f + 1.5f * ambientAwake);
             while (ambientSpawnAcc >= 1f) {
                 ambientSpawnAcc -= 1f;
                 spawnAmbient(ambientBiome);
@@ -1262,14 +1825,16 @@ public class AetherisGame extends ApplicationAdapter {
                 climbIndex = -1;
                 sfx.chord();
                 burst(world.portal.x, world.portal.y, world.portal.z, 80, 12f, 0.6f, 1f, 0.92f, 0.7f, 2f);
-                clearRun();
+                if (!sandbox) clearRun();
                 showMessage(Text.WIN.get(Records.formatTime(playTime), sparksCollected, world.sparks.size, ringsPassed), 600f);
             }
         }
 
         // ---- плащ: перерахунок вершин щокадру
-        cape.update(time, MathUtils.clamp(speed / 18f, 0f, 1f), capeOpen, wind, capeLateral);
+        updateLiving(dt, playing);
         animateCharacter(dt);
+        cape.update(time, MathUtils.clamp(speed / 18f, 0f, 1f), capeOpen, wind, capeLateral,
+            MathUtils.sin(flapPhase) * flapAmount, diveWeight, flareWeight, bank);
     }
 
     private void spawnAmbient(int biome) {
@@ -1299,10 +1864,104 @@ public class AetherisGame extends ApplicationAdapter {
         }
     }
 
+    private static final float[][] LANTERN_COLORS = {
+        {1f, 0.85f, 0.50f}, {1f, 0.95f, 0.75f}, {0.50f, 1f, 0.80f}, {1f, 0.60f, 0.30f}, {0.60f, 0.75f, 1f}};
+
+    /** Частка зібраних кристалів краю: 0 — спить, 1 — пробуджений. */
+    private float awakeGoal(int realm) {
+        if (realmCrystals[realm] == 0) return 0f;
+        int found = 0;
+        for (int i = 0; i < crystals.size; i++) if (crystalRealm[i] == realm && crystals.get(i).collected) found++;
+        return found / (float) realmCrystals[realm];
+    }
+
+    /** Усе живе у світі: пробудження країв, птахи й скати, загублені духи та їхній супровід. */
+    private void updateLiving(float dt, boolean playing) {
+        // ---- краї оживають плавно, за кілька секунд після кристала
+        for (int r = 0; r < realmAwake.length; r++) {
+            float goal = awakeGoal(r);
+            realmAwake[r] += MathUtils.clamp(goal - realmAwake[r], -0.25f * dt, 0.25f * dt);
+        }
+
+        // ---- птахи та небесні скати
+        creatures.update(dt, time, playerCenter, vel, gliding && playing);
+        if (playing && gliding) {
+            int ray = creatures.nearestRay(playerCenter, 17f);
+            if (ray >= 0) {
+                // потік ската: несе вперед, тримає висоту й наповнює плащ
+                energy += 14f * dt;
+                float carry = creatures.raySpeed(ray) + 9f;
+                if (glideSpeed < carry) glideSpeed += (carry - glideSpeed) * Math.min(1f, 1.2f * dt);
+                boostVy = Math.max(boostVy, 1.4f);
+                raySparkAcc += dt * 18f;
+                while (raySparkAcc >= 1f) {
+                    raySparkAcc -= 1f;
+                    randomUnit(tmp).scl(2.5f);
+                    spawn(creatures.rayX[ray] + tmp.x, creatures.rayY[ray] + tmp.y, creatures.rayZ[ray] + tmp.z,
+                        vel.x * 0.8f, vel.y * 0.8f, vel.z * 0.8f, 0.9f, 0.26f, 0.6f, 0.92f, 1f, K_HOMING);
+                }
+                if (!rayHintShown) {
+                    rayHintShown = true;
+                    showMessage(Text.RAY_HINT.get(), 6f);
+                }
+            }
+        }
+        // шлейф світла за скатами (лише тими, що поблизу)
+        rayTrailAcc += dt * 26f;
+        while (rayTrailAcc >= 1f) {
+            rayTrailAcc -= 1f;
+            int i = fxRandom.nextInt(creatures.rayCount);
+            if (playerCenter.dst2(creatures.rayX[i], creatures.rayY[i], creatures.rayZ[i]) > 300f * 300f) continue;
+            spawn(creatures.rayX[i] - creatures.rayDX[i] * 3.5f + (fxRandom.nextFloat() - 0.5f) * 3f, creatures.rayY[i],
+                creatures.rayZ[i] - creatures.rayDZ[i] * 3.5f + (fxRandom.nextFloat() - 0.5f) * 3f,
+                0f, 0.2f, 0f, 2.6f, 0.22f, 0.55f, 0.88f, 1f, K_DRIFT);
+        }
+
+        // ---- духи: незнайдені чекають і повертаються до гравця, знайдені летять за ним роєм вогників
+        int order = 0;
+        for (int i = 0; i < spiritFound.length; i++) {
+            Vector3 sp = world.spirits.get(i);
+            if (spiritFound[i]) {
+                float angle = time * 1.3f + order * 2.4f;
+                float radius = 1.3f + 0.3f * (order % 3);
+                tmp.set(playerCenter.x + MathUtils.cos(angle) * radius,
+                    playerCenter.y + 0.5f + 0.45f * MathUtils.sin(time * 1.7f + order),
+                    playerCenter.z + MathUtils.sin(angle) * radius);
+                companion[i].lerp(tmp, Math.min(1f, 5f * dt));
+                order++;
+                continue;
+            }
+            float dx = playerCenter.x - sp.x, dz = playerCenter.z - sp.z;
+            float d2 = dx * dx + dz * dz + (playerCenter.y - sp.y - 0.6f) * (playerCenter.y - sp.y - 0.6f);
+            if (playing && d2 < 3.2f * 3.2f) {
+                findSpirit(i);
+                continue;
+            }
+            float facing = d2 < 20f * 20f ? MathUtils.atan2(dx, dz) * MathUtils.radiansToDegrees : time * 25f + i * 40f;
+            float bob = 0.12f + 0.1f * MathUtils.sin(time * 2.2f + i * 1.3f);
+            spiritInstances.get(i).transform.setToTranslation(sp.x, sp.y + bob, sp.z).rotate(Vector3.Y, facing);
+        }
+    }
+
+    private void findSpirit(int index) {
+        spiritFound[index] = true;
+        spiritsFound++;
+        saveDirty = true;
+        Vector3 sp = world.spirits.get(index);
+        companion[index].set(sp.x, sp.y + 0.7f, sp.z);
+        energy = maxEnergy();
+        dashFlash = 0.8f;
+        burst(sp.x, sp.y + 0.7f, sp.z, 34, 6f, 0.4f, 0.6f, 0.92f, 1f, 1.2f);
+        sfx.chord();
+        showMessage(Text.SPIRIT_FOUND.get(spiritsFound, world.spirits.size), 4f);
+    }
+
     /**
      * Процедурна анімація: біг (махи рук і ніг, підстрибування кроку), спокій (дихання, поворот голови),
-     * стрибок/падіння (руки вгору, ноги підібгані), політ (руки розведені, ноги витягнуті) і лазіння
-     * (руки по черзі тягнуться вгору). Стани плавно змішуються вагами.
+     * стрибок/падіння (руки вгору, ноги підібгані), лазіння (руки по черзі тягнуться вгору) і політ.
+     * Політ має власні пози: у спокійному ширянні руки-крила повільно змахують; у пікіруванні відведені
+     * назад уздовж тіла, ноги витягнуті; у кабруванні й зависанні розкинуті й часто б'ють, ноги підібгані;
+     * у віражі внутрішнє крило опускається. Усі стани плавно змішуються вагами.
      */
     private void animateCharacter(float dt) {
         float hs = (float) Math.sqrt(vel.x * vel.x + vel.z * vel.z);
@@ -1318,6 +1977,18 @@ public class AetherisGame extends ApplicationAdapter {
         float glide = capeOpen;
         float idle = Math.max(0f, 1f - runWeight - airWeight - glide - climbWeight);
 
+        // ---- фази польоту
+        float diveTarget = gliding && !hovering ? MathUtils.clamp(glidePitch / 0.78f, 0f, 1f) : 0f;
+        float flareTarget = gliding ? MathUtils.clamp(-glidePitch / 0.5f, 0f, 1f) : 0f;
+        diveWeight += (diveTarget - diveWeight) * Math.min(1f, 6f * dt);
+        flareWeight += (flareTarget - flareWeight) * Math.min(1f, 6f * dt);
+        hoverWeight += ((hovering ? 1f : 0f) - hoverWeight) * Math.min(1f, 5f * dt);
+        float effort = Math.max(Math.max(flareWeight, hoverWeight), dashFlash);
+        // змах: рідкий і неглибокий у спокійному ширянні, частий і широкий у наборі висоти, ривку та зависанні
+        flapAmount = glide * (1f - diveWeight) * Math.min(1f, 0.32f + 0.68f * effort);
+        flapPhase += dt * (3.0f + 6.5f * effort);
+        float flap = MathUtils.sin(flapPhase) * flapAmount;
+
         // фаза кроку росте з пройденою відстанню — ноги не "ковзають"
         float prevPhase = stridePhase;
         stridePhase += (climbing ? 6.5f * dt : hs * dt * 1.55f * (grounded ? 1f : 0.3f));
@@ -1326,36 +1997,41 @@ public class AetherisGame extends ApplicationAdapter {
             burst(pos.x, pos.y + 0.05f, pos.z, 2, 1.2f, 0.16f, 1f, 0.95f, 0.88f, 0.35f); // пил з-під ніг
         }
         float swing = MathUtils.sin(stridePhase);
-        float flutter = MathUtils.sin(time * 9f) * 3f * glide;
+        float flutter = MathUtils.sin(time * 9f) * 3f * glide * (0.4f + 0.6f * diveWeight);
         float breathe = MathUtils.sin(idleTime * 1.8f);
 
-        // ---- ноги
+        // ---- ноги: у пікіруванні витягнуті назад, у кабруванні й зависанні підібгані, у ширянні ледь перебирають
         float legRun = swing * 38f * (runWeight + 0.6f * climbWeight);
         float legAir = airWeight * (vel.y > 0f ? 1f : 0.6f);
-        float legGlide = 16f * glide;
-        legL.rotation.setEulerAngles(0f, -legRun - 34f * legAir + legGlide + flutter - 12f * climbWeight, 0f);
-        legR.rotation.setEulerAngles(0f, legRun + 22f * legAir + legGlide - flutter - 12f * climbWeight, 0f);
+        float legGlide = glide * (16f + 12f * diveWeight - 30f * flareWeight - 36f * hoverWeight);
+        float kick = MathUtils.sin(flapPhase * 0.5f) * 7f * glide * (1f - diveWeight);
+        legL.rotation.setEulerAngles(0f, -legRun - 34f * legAir + legGlide + flutter + kick - 12f * climbWeight, 0f);
+        legR.rotation.setEulerAngles(0f, legRun + 22f * legAir + legGlide - flutter - kick - 12f * climbWeight, 0f);
 
-        // ---- руки: у бігу в протифазі з ногами, у стрибку вгору й убік, у польоті розведені, у лазінні — вгору по черзі
+        // ---- руки-крила
         float armRun = swing * 46f * runWeight;
-        float spread = 8f * idle + 12f * runWeight + 50f * airWeight + 82f * glide + 10f * climbWeight;
+        float wing = glide * (80f - 52f * diveWeight + 12f * flareWeight);
+        float spread = 8f * idle + 12f * runWeight + 50f * airWeight + wing + 10f * climbWeight;
         float armAir = -30f * airWeight * (vel.y > 0f ? 1f : -0.4f);
+        float armFlap = flap * 18f;
+        float armBank = bank * 16f * glide;                                   // у віражі внутрішнє крило нижче
+        float armSweep = glide * (40f * diveWeight - 20f * flareWeight);      // + назад уздовж тіла, - вперед
         float reachL = (-140f + swing * 26f) * climbWeight;
         float reachR = (-140f - swing * 26f) * climbWeight;
-        armL.rotation.setEulerAngles(0f, armRun + armAir + breathe * 2f * idle + reachL, -spread - flutter);
-        armR.rotation.setEulerAngles(0f, -armRun + armAir + breathe * 2f * idle + reachR, spread - flutter);
+        armL.rotation.setEulerAngles(0f, armRun + armAir + breathe * 2f * idle + reachL + armSweep, -(spread + armFlap + armBank));
+        armR.rotation.setEulerAngles(0f, -armRun + armAir + breathe * 2f * idle + reachR + armSweep, spread + armFlap - armBank);
 
         // ---- голова: роззирається у спокої, у польоті дивиться вперед, у віражі — в бік повороту
         float headYaw = MathUtils.sin(idleTime * 0.55f) * 22f * idle - bank * 25f * glide;
-        float headPitch = -42f * glide - 8f * glidePitch * glide + 6f * runWeight
+        float headPitch = -42f * glide * (1f - 0.8f * hoverWeight) - 8f * glidePitch * glide + 6f * runWeight
             + 10f * airWeight * (vel.y < 0f ? 1f : -1f) - 24f * climbWeight;
         headNode.rotation.setEulerAngles(headYaw, headPitch, 0f);
         headNode.translation.set(0f, 1.42f + breathe * 0.012f * idle, 0f);
         playerInstance.calculateTransforms();
 
-        // ---- тіло: підстрибування кроку, нахил у біг і політ, крен у віражі, пружинка приземлення
-        float bob = Math.abs(MathUtils.cos(stridePhase)) * 0.07f * runWeight + breathe * 0.01f * idle;
-        float lean = glide * (52f + glidePitch * 35f) + 9f * runWeight - 6f * airWeight + 6f * climbWeight;
+        // ---- тіло: крок, нахил у біг і політ (у зависанні майже прямо), крен, гойдання від змаху, пружинка приземлення
+        float bob = Math.abs(MathUtils.cos(stridePhase)) * 0.07f * runWeight + breathe * 0.01f * idle - flap * 0.07f;
+        float lean = glide * (52f + glidePitch * 35f) * (1f - 0.85f * hoverWeight) + 9f * runWeight - 6f * airWeight + 6f * climbWeight;
         float squash = landSquash * landSquash;
         playerInstance.transform.setToTranslation(pos.x, pos.y + bob, pos.z)
             .rotateRad(Vector3.Y, yaw)
@@ -1364,10 +2040,24 @@ public class AetherisGame extends ApplicationAdapter {
             .rotate(Vector3.X, lean)
             .rotate(Vector3.Z, bank * 38f * glide - swing * 3f * runWeight + swing * 4f * climbWeight)
             .translate(0f, -0.9f, 0f);
+
+        // ---- світлові сліди від кінчиків плаща на швидкості
+        if (playing && gliding && hs > 14f) {
+            tipTrailAcc += dt * 36f;
+            while (tipTrailAcc >= 1f) {
+                tipTrailAcc -= 1f;
+                float tipX = 1.32f * (1f - 0.5f * diveWeight);
+                for (int side = -1; side <= 1; side += 2) {
+                    tmp.set(side * tipX, 0.55f + flap * 0.25f, -0.95f).mul(playerInstance.transform);
+                    spawn(tmp.x, tmp.y, tmp.z, 0f, 0f, 0f, 0.5f, 0.11f, 1f, 0.9f, 0.72f, K_NORMAL);
+                }
+            }
+        }
     }
 
     private void passRing(World.Ring ring) {
         ring.cooldown = 6f;
+        dashCharges = 2f; // кільце повертає ривки (зайвий заряд зріжеться, якщо здібності ще немає)
         ring.flash = 1f;
         ringsPassed++;
         ringCombo = ringComboTimer > 0f ? ringCombo + 1 : 1;
@@ -1417,15 +2107,30 @@ public class AetherisGame extends ApplicationAdapter {
         if (collected >= crystals.size) {
             portalOpen = true;
             showMessage(Text.PORTAL_OPEN.get(), 8f);
-            checkRecords();
         } else {
             showMessage(Text.CRYSTAL_FOUND.get(collected, crystals.size), 2.5f);
         }
+        // нова здібність за прогрес
+        if (sandbox) {
+            // у пісочниці всі здібності є від початку — оголошувати нічого
+        } else if (collected == SWIFT_CLIMB_AT) showMessage(Text.ABILITY_CLIMB.get(), 8f);
+        else if (collected == DOUBLE_DASH_AT) showMessage(Text.ABILITY_DASH.get(), 8f);
+        else if (collected == HOVER_AT) showMessage(Text.ABILITY_HOVER.get(), 9f);
+        // край цього кристала оживає; коли зібрано всі його кристали — пробуджується повністю
+        int realm = crystalRealm[crystals.indexOf(c, true)];
+        Island island = world.realms.get(realm);
+        String realmName = Text.realm(island.biome).get();
+        boolean full = awakeGoal(realm) >= 1f;
+        bannerLabel.setText(full ? Text.REALM_AWAKE.get(realmName) : Text.REALM_STIRS.get(realmName));
+        bannerTimer = 6f;
+        if (full) burst(playerCenter.x, playerCenter.y, playerCenter.z, 90, 16f, 0.5f, 1f, 0.92f, 0.6f, 2.2f);
+        if (collected >= crystals.size) checkRecords();
         saveRun();
     }
 
     /** Фіксує час у таблиці рекордів у мить, коли зібрано всі кристали, всі іскри або все разом. */
     private void checkRecords() {
+        if (sandbox) return; // час пісочниці до таблиці рекордів не йде
         boolean allCrystals = collected >= crystals.size;
         boolean allSparks = sparksCollected >= world.sparks.size;
         String time = Records.formatTime(playTime);
@@ -1456,10 +2161,34 @@ public class AetherisGame extends ApplicationAdapter {
     private void startPulse() {
         pulseActive = true;
         pulseTime = 0f;
+        pulseCall = true;
         pulseCooldown = PULSE_COOLDOWN;
         pulseOrigin.set(playerCenter);
         sfx.chime(0, 0.5f);
         sfx.whoosh(0.3f, 0.7f);
+        if (land) {
+            // на Великій землі "Крик" веде до трьох найближчих ще не запалених маяків
+            Array<Vector3> beacons = world.land.beacons;
+            boolean[] shown = new boolean[beacons.size];
+            for (int n = 0; n < 3; n++) {
+                int best = -1;
+                float bestDist = Float.MAX_VALUE;
+                for (int i = 0; i < beacons.size; i++) {
+                    if (beaconFound[i] || shown[i]) continue;
+                    float d2 = playerCenter.dst2(beacons.get(i));
+                    if (d2 < bestDist) {
+                        bestDist = d2;
+                        best = i;
+                    }
+                }
+                if (best < 0) break;
+                shown[best] = true;
+                tmp2.set(beacons.get(best)).add(0f, 10f, 0f);
+                emitPointer(tmp2, 0.55f, 0.85f, 1f, 1f - n * 0.25f);
+            }
+            burst(playerCenter.x, playerCenter.y, playerCenter.z, 20, 7f, 0.35f, 0.75f, 0.92f, 1f, 0.7f);
+            return;
+        }
         // Промені-вказівники: струмені іскор від гравця у бік кожного незібраного кристала (і порталу).
         for (int i = 0; i < crystals.size; i++) {
             Crystal c = crystals.get(i);
@@ -1481,6 +2210,18 @@ public class AetherisGame extends ApplicationAdapter {
             }
         }
         if (nearest != null && nearestDist > 20f * 20f) emitPointer(nearest.pos, 1f, 0.86f, 0.4f, 0.6f);
+        // і блакитний — до найближчого ще не знайденого духа, якщо він у межах чутності
+        int nearestSpirit = -1;
+        float spiritDist = 450f * 450f;
+        for (int i = 0; i < spiritFound.length; i++) {
+            if (spiritFound[i]) continue;
+            float d2 = playerCenter.dst2(world.spirits.get(i));
+            if (d2 < spiritDist) {
+                spiritDist = d2;
+                nearestSpirit = i;
+            }
+        }
+        if (nearestSpirit >= 0) emitPointer(world.spirits.get(nearestSpirit), 0.6f, 0.92f, 1f, 0.75f);
         burst(playerCenter.x, playerCenter.y, playerCenter.z, 20, 7f, 0.35f, 0.75f, 0.92f, 1f, 0.7f);
     }
 
@@ -1691,6 +2432,12 @@ public class AetherisGame extends ApplicationAdapter {
         cyrillicAvailable = rasterizer != null;
         font = makeFont(MathUtils.clamp(Math.round(h / 27f), 12, 64));
         bigFont = makeFont(MathUtils.clamp(Math.round(h / 15f), 20, 96));
+        // окремий шрифт для написів у самому світі (плита рекордів, назви порталів): розмір у метрах, без округлення до пікселя
+        worldFont = makeFont(48);
+        worldFont.setUseIntegerPositions(false);
+        worldFont.getData().setScale(1f);
+        worldScale = 0.46f / worldFont.getLineHeight();
+        worldBatch = new com.badlogic.gdx.graphics.g2d.SpriteBatch(400);
     }
 
     private BitmapFont makeFont(int pixelSize) {
@@ -1798,6 +2545,7 @@ public class AetherisGame extends ApplicationAdapter {
         energyLabel = hudLabel(labelStyle, Align.left);
         crystalLabel = hudLabel(labelStyle, Align.right);
         sparkLabel = hudLabel(labelStyle, Align.right);
+        spiritLabel = hudLabel(labelStyle, Align.right);
         timerLabel = hudLabel(labelStyle, Align.center);
         messageLabel = hudLabel(labelStyle, Align.center);
         messageLabel.setWrap(true);
@@ -1855,8 +2603,31 @@ public class AetherisGame extends ApplicationAdapter {
 
             @Override
             public void onNewRun() {
-                menu.hide();
-                resetGame(true);
+                resetGame(MODE_NEW);
+            }
+
+            @Override
+            public void onMainMenu() {
+                if (state == State.PLAYING) saveRun();
+                if (land) saveLand();
+                resetGame(MODE_HUB);
+            }
+
+            @Override
+            public String heading() {
+                if (hub) return Text.TITLE.get();
+                if (land) return Text.TITLE.get() + " - " + Text.LAND_NAME.get();
+                return sandbox ? Text.TITLE.get() + " - " + Text.SANDBOX.get() : Text.TITLE.get();
+            }
+
+            @Override
+            public boolean hub() {
+                return hub;
+            }
+
+            @Override
+            public boolean sandbox() {
+                return sandbox;
             }
 
             @Override
@@ -1876,6 +2647,8 @@ public class AetherisGame extends ApplicationAdapter {
         });
 
         // HUD отримує дотики першим; усе, що не влучило у віджети, дістається камері.
+        hudActors.addAll(touchpad, flyButton, pulseButton, energyBack, energyFill, energyLabel, crystalLabel,
+            sparkLabel, spiritLabel, timerLabel, messageLabel, bannerLabel, menuButton);
         Gdx.input.setCatchKey(Input.Keys.BACK, true);
         Gdx.input.setInputProcessor(new InputMultiplexer(stage, new CameraInput()));
         applyLanguage();
@@ -1896,7 +2669,8 @@ public class AetherisGame extends ApplicationAdapter {
         flyLabel.setText(Text.FLY.get());
         pulseLabel.setText(Text.PULSE.get());
         menuButton.setText(Text.MENU.get());
-        shownCollected = shownSparks = shownLevel = -1;
+        shownCollected = shownSparks = shownLevel = shownSpirits = shownSeconds = -1;
+        if (hub) refreshHubTexts();
         if (currentRealm >= 0 && bannerTimer > 0f) bannerLabel.setText(Text.realm(world.realms.get(currentRealm).biome).get());
         messageTimer = Math.min(messageTimer, 0.01f); // підказка старою мовою зникає одразу
     }
@@ -1943,6 +2717,7 @@ public class AetherisGame extends ApplicationAdapter {
         energyLabel.setBounds(margin, barY - line * 1.15f, w * 0.34f, line);
         crystalLabel.setBounds(w - margin - w * 0.34f, h - margin - line, w * 0.34f, line);
         sparkLabel.setBounds(w - margin - w * 0.34f, h - margin - line * 2.1f, w * 0.34f, line);
+        spiritLabel.setBounds(w - margin - w * 0.34f, h - margin - line * 3.2f, w * 0.34f, line);
         float menuW = h * 0.2f, menuH = h * 0.085f;
         menuButton.setBounds(w * 0.5f - menuW * 0.5f, h - margin * 0.7f - menuH, menuW, menuH);
         timerLabel.setBounds(w * 0.5f - w * 0.1f, h - margin * 0.7f - menuH - line * 1.05f, w * 0.2f, line);
@@ -1956,7 +2731,9 @@ public class AetherisGame extends ApplicationAdapter {
         float max = maxEnergy();
         float charge = energy / max;
         // смуга заряду довшає разом із рівнем плаща
-        float fullWidth = stage.getWidth() * 0.2f * (max / BASE_ENERGY) * 0.6f + stage.getWidth() * 0.08f;
+        // ...але не далі кнопки меню посередині екрана
+        float fullWidth = Math.min(stage.getWidth() * 0.37f,
+            stage.getWidth() * 0.2f * (max / BASE_ENERGY) * 0.6f + stage.getWidth() * 0.08f);
         energyBack.setWidth(fullWidth);
         energyFill.setWidth(fullWidth * charge);
         energyFill.setColor(
@@ -1967,11 +2744,13 @@ public class AetherisGame extends ApplicationAdapter {
 
         if (shownCollected != collected) {
             shownCollected = collected;
-            crystalLabel.setText(Text.CRYSTALS.get(collected, crystals.size));
+            crystalLabel.setText(land ? Text.BEACONS.get(beaconsFound, beaconFound.length) : Text.CRYSTALS.get(collected, crystals.size));
         }
-        if (shownSparks != sparksCollected) {
-            shownSparks = sparksCollected;
-            sparkLabel.setText(Text.SPARKS.get(sparksCollected, world.sparks.size));
+        // на Великій землі замість іскор рахуємо знайдені містечка
+        int sparkValue = land ? -100 - townsFound : sparksCollected;
+        if (shownSparks != sparkValue) {
+            shownSparks = sparkValue;
+            sparkLabel.setText(land ? Text.TOWNS.get(townsFound, townFound.length) : Text.SPARKS.get(sparksCollected, world.sparks.size));
         }
         if (shownLevel != cloakLevel) {
             shownLevel = cloakLevel;
@@ -1980,10 +2759,14 @@ public class AetherisGame extends ApplicationAdapter {
         int seconds = (int) playTime;
         if (shownSeconds != seconds) {
             shownSeconds = seconds;
-            timerLabel.setText(Records.formatTime(playTime));
+            timerLabel.setText(sandbox ? Text.SANDBOX.get() + "  " + Records.formatTime(playTime) : Records.formatTime(playTime));
         }
 
-        boolean canDash = !grounded && energy >= DASH_COST;
+        if (shownSpirits != spiritsFound) {
+            shownSpirits = spiritsFound;
+            spiritLabel.setText(Text.SPIRITS.get(spiritsFound, world.spirits.size));
+        }
+        boolean canDash = !grounded && energy >= DASH_COST && dashCharges >= 1f;
         float flyAlpha = flyHeld ? 1f : 0.75f;
         if (grounded) flyImage.setColor(1f, 1f, 1f, flyAlpha);
         else if (canDash) flyImage.setColor(1f, 0.88f, 0.55f, flyAlpha);
@@ -2044,6 +2827,7 @@ public class AetherisGame extends ApplicationAdapter {
         drawSky(gl);
         drawSea(gl);
         drawWorld(gl);
+        drawCreatures(gl);
 
         // персонаж і кристали — моделі ModelBuilder через стандартний ModelBatch
         modelBatch.begin(camera);
@@ -2051,12 +2835,21 @@ public class AetherisGame extends ApplicationAdapter {
             Crystal c = crystals.get(i);
             if (!c.collected && camera.frustum.sphereInFrustum(c.pos, 2f)) modelBatch.render(c.instance, environment);
         }
+        for (int i = 0; i < spiritInstances.size; i++) {
+            if (spiritFound[i]) continue;
+            Vector3 sp = world.spirits.get(i);
+            if (camera.position.dst2(sp) < 220f * 220f && camera.frustum.sphereInFrustum(sp, 2f)) {
+                modelBatch.render(spiritInstances.get(i), environment);
+            }
+        }
         modelBatch.render(playerInstance, environment);
         modelBatch.end();
 
         drawCape(gl);
+        if (land) drawWater(gl);
         drawClouds(gl);
         drawEffects(gl);
+        if (hub) drawHubText(gl);
 
         if (postActive) post.end(atm.bloom + dashFlash * 0.3f);
 
@@ -2116,6 +2909,7 @@ public class AetherisGame extends ApplicationAdapter {
         worldShader.setUniformf("u_camPos", camera.position);
         worldShader.setUniformf("u_time", time % 4000f);
         worldShader.setUniformf("u_wind", wind);
+        worldShader.setUniformf("u_grow", 1f);
         worldShader.setUniformf("u_fogDensity", atm.fogDensity);
         worldShader.setUniformf("u_sunDir", sunDir);
         worldShader.setUniformf("u_sunColor", atm.sun.r, atm.sun.g, atm.sun.b);
@@ -2134,8 +2928,108 @@ public class AetherisGame extends ApplicationAdapter {
             if (chunk.terrain != null) chunk.terrain.render(worldShader, GL20.GL_TRIANGLES);
             if (chunk.props != null && dist < 950f) chunk.props.render(worldShader, GL20.GL_TRIANGLES);
             if (chunk.detail != null && dist < 150f) chunk.detail.render(worldShader, GL20.GL_TRIANGLES);
+            if (chunk.bloom != null && chunk.realm >= 0 && dist < 240f && realmAwake[chunk.realm] > 0.01f) {
+                // цвіт пробудження виростає із землі разом із тим, як край оживає
+                worldShader.setUniformf("u_grow", Island.smooth(0f, 1f, realmAwake[chunk.realm]));
+                chunk.bloom.render(worldShader, GL20.GL_TRIANGLES);
+                worldShader.setUniformf("u_grow", 1f);
+            }
         }
+        if (land) world.land.draw(worldShader, camera, visibleDistance);
         gl.glDisable(GL20.GL_CULL_FACE);
+    }
+
+    /**
+     * Написи у світі на Острові порталів: таблиця рекордів на кам'яній плиті та назви над арками.
+     * Малюються SpriteBatch-ем у площині об'єкта з перевіркою глибини, тож їх закривають дерева й сам герой.
+     */
+    private void drawHubText(GL20 gl) {
+        gl.glEnable(GL20.GL_DEPTH_TEST);
+        gl.glDepthFunc(GL20.GL_LEQUAL);
+        gl.glDisable(GL20.GL_CULL_FACE);
+        worldBatch.setProjectionMatrix(camera.combined);
+        worldBatch.begin();
+
+        // ---- плита рекордів: заголовок, три стовпці, по п'ять рядків
+        float bs = World.HUB_BOARD_SCALE;
+        tmpMat.setToTranslation(world.hubBoard).rotate(Vector3.Y, world.hubBoardRot).scale(bs, bs, bs).translate(0f, 0f, 0.36f);
+        worldBatch.setTransformMatrix(tmpMat);
+        worldText(boardLines[0], 0f, 6.35f, 10f, 1.45f, Color.WHITE);
+        for (int c = 0; c < Records.CATEGORIES; c++) {
+            float x = (c - 1) * 3.6f;
+            worldText(boardLines[1 + c], x, 5.25f, 3.6f, 0.92f, TEXT_GOLD);
+            for (int r = 0; r < Records.ROWS; r++) {
+                worldText(boardLines[4 + c * Records.ROWS + r], x, 4.45f - r * 0.68f, 3.6f, 1.05f,
+                    r < records.count(c) ? Color.WHITE : TEXT_DIM);
+            }
+        }
+
+        // ---- назви над арками порталів
+        for (int k = 0; k < world.hubPortal.length; k++) {
+            Vector3 hp = world.hubPortal[k];
+            // напис розвертається до того боку арки, з якого дивиться камера, — інакше ззаду він дзеркальний
+            float rot = world.hubPortalRot[k];
+            float behind = (camera.position.x - hp.x) * MathUtils.sinDeg(rot) + (camera.position.z - hp.z) * MathUtils.cosDeg(rot);
+            tmpMat.setToTranslation(hp.x, hp.y - 3.3f, hp.z).rotate(Vector3.Y, behind < 0f ? rot + 180f : rot);
+            worldBatch.setTransformMatrix(tmpMat);
+            String title = k == World.HUB_STORY ? hubStoryTitle : k == World.HUB_SANDBOX ? Text.PORTAL_SANDBOX.get()
+                : k == World.HUB_LAND ? Text.PORTAL_LAND.get() : Text.PORTAL_EXIT.get();
+            String note = k == World.HUB_STORY ? hubStoryNote : k == World.HUB_SANDBOX ? Text.PORTAL_SANDBOX_NOTE.get()
+                : k == World.HUB_LAND ? hubLandNote : "";
+            // назва — у просвіті арки між порталом і перемичкою (її видно одразу), примітка — над аркою
+            worldText(title, 0f, 9.0f, 8f, 1.75f, Color.WHITE);
+            if (note.length() > 0) worldText(note, 0f, 12.5f, 16f, 1.2f, TEXT_GOLD);
+        }
+        worldBatch.end();
+    }
+
+    /** Рядок тексту у світових одиницях: centerX, top — у локальних координатах об'єкта, scale — відносно базової висоти рядка. */
+    private void worldText(String text, float centerX, float top, float width, float scale, Color color) {
+        worldFont.getData().setScale(worldScale * scale);
+        worldFont.setColor(color);
+        worldFont.draw(worldBatch, text, centerX - width * 0.5f, top, width, Align.center, false);
+    }
+
+    /** Вода Великої землі: напівпрозора, з брижами й відблисками; малюється після непрозорого світу й персонажа. */
+    private void drawWater(GL20 gl) {
+        gl.glEnable(GL20.GL_DEPTH_TEST);
+        gl.glDepthFunc(GL20.GL_LEQUAL);
+        gl.glDepthMask(false);
+        gl.glDisable(GL20.GL_CULL_FACE);
+        gl.glEnable(GL20.GL_BLEND);
+        gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+        waterShader.bind();
+        waterShader.setUniformMatrix("u_projView", camera.combined);
+        waterShader.setUniformf("u_camPos", camera.position);
+        waterShader.setUniformf("u_origin", (float) Math.floor(camera.position.x / 40f) * 40f, (float) Math.floor(camera.position.z / 40f) * 40f);
+        waterShader.setUniformf("u_fogDensity", atm.fogDensity);
+        waterShader.setUniformf("u_fogColor", atm.horizon.r, atm.horizon.g, atm.horizon.b);
+        waterShader.setUniformf("u_skyColor", atm.mid.r, atm.mid.g, atm.mid.b);
+        waterShader.setUniformf("u_sunColor", atm.sun.r, atm.sun.g, atm.sun.b);
+        waterShader.setUniformf("u_time", time % 1000f);
+        world.land.drawWater(waterShader, camera, visibleDistance);
+        gl.glDepthMask(true);
+        gl.glDisable(GL20.GL_BLEND);
+    }
+
+    private void drawCreatures(GL20 gl) {
+        gl.glEnable(GL20.GL_DEPTH_TEST);
+        gl.glDepthFunc(GL20.GL_LEQUAL);
+        gl.glDepthMask(true);
+        gl.glDisable(GL20.GL_CULL_FACE);
+        gl.glDisable(GL20.GL_BLEND);
+        creatureShader.bind();
+        creatureShader.setUniformMatrix("u_projView", camera.combined);
+        creatureShader.setUniformf("u_camPos", camera.position);
+        creatureShader.setUniformf("u_fogDensity", atm.fogDensity);
+        creatureShader.setUniformf("u_fogColor", atm.horizon.r, atm.horizon.g, atm.horizon.b);
+        // птахів фарбує світло краю: білі вдень, рожеві на світанку, сині вночі
+        creatureShader.setUniformf("u_tint", atm.sun.r * 0.55f + atm.skyAmb.r, atm.sun.g * 0.55f + atm.skyAmb.g, atm.sun.b * 0.55f + atm.skyAmb.b);
+        creatures.draw(creatureShader, camera, time, Math.min(visibleDistance, 900f));
+        if (land) {
+            landBirds.draw(creatureShader, camera, time, Math.min(visibleDistance, 900f));
+            landLife.draw(creatureShader, camera, time);
+        }
     }
 
     private void drawCape(GL20 gl) {
@@ -2261,7 +3155,25 @@ public class AetherisGame extends ApplicationAdapter {
             portalShader.setUniformMatrix("u_world", tmpMat);
             portalShader.setUniformf("u_fxTime", fxTime);
             portalShader.setUniformf("u_open", portalAnim);
+            portalShader.setUniformf("u_tint", 1f, 1f, 1f);
             quadMesh.render(portalShader, GL20.GL_TRIANGLES);
+        }
+        // портали режимів на Острові порталів: стоять в арках, кожен свого кольору
+        if (hub) {
+            portalShader.bind();
+            portalShader.setUniformMatrix("u_projView", camera.combined);
+            portalShader.setUniformf("u_fxTime", fxTime);
+            // звичайне (не адитивне) змішування: на тлі світлого неба адитивний портал вигорає в білу пляму й губить колір
+            gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+            portalShader.setUniformf("u_open", 0.92f);
+            for (int k = 0; k < world.hubPortal.length; k++) {
+                float grow = k == hubChoice ? 1f + hubTransition * 1.5f : 1f;
+                tmpMat.setToTranslation(world.hubPortal[k]).rotate(Vector3.Y, world.hubPortalRot[k]).scale(4.1f * grow, 4.1f * grow, 1f);
+                portalShader.setUniformMatrix("u_world", tmpMat);
+                portalShader.setUniformf("u_tint", PORTAL_TINTS[k][0], PORTAL_TINTS[k][1], PORTAL_TINTS[k][2]);
+                quadMesh.render(portalShader, GL20.GL_TRIANGLES);
+            }
+            gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE);
         }
 
         // ---- білборди: ореоли, маяки, снопи світла, іскри, частинки
@@ -2277,6 +3189,29 @@ public class AetherisGame extends ApplicationAdapter {
                 glow.addBeam(c.pos.x, c.pos.y + 130f, c.pos.z, 3.2f, 140f, c.color.r, c.color.g, c.color.b, a);
                 glow.add(c.pos.x, c.pos.y, c.pos.z, 9f, c.color.r, c.color.g, c.color.b, a);
             }
+        }
+        // ліхтарі пробуджених країв
+        float[] lan = world.lanterns.items;
+        for (int i = 0; i < world.lanterns.size; i += 4) {
+            int realm = (int) lan[i + 3];
+            float lit = realmAwake[realm];
+            if (lit < 0.02f || camera.position.dst2(lan[i], lan[i + 1], lan[i + 2]) > 320f * 320f) continue;
+            float[] lc = LANTERN_COLORS[world.realms.get(realm).biome];
+            float flick = 0.88f + 0.12f * MathUtils.sin(time * 6f + i * 1.7f);
+            glow.add(lan[i], lan[i + 1], lan[i + 2], 1.25f * flick, lc[0], lc[1], lc[2], 0.9f * lit);
+            glow.add(lan[i], lan[i + 1], lan[i + 2], 3.4f, lc[0], lc[1], lc[2], 0.22f * lit);
+        }
+        // загублені духи світяться й тягнуть угору тонкий промінь, а знайдені кружляють довкола гравця
+        for (int i = 0; i < spiritFound.length; i++) {
+            if (spiritFound[i]) {
+                glow.add(companion[i].x, companion[i].y, companion[i].z, 0.34f, 0.62f, 0.94f, 1f, 0.95f);
+                continue;
+            }
+            Vector3 sp = world.spirits.get(i);
+            if (camera.position.dst2(sp) > 300f * 300f) continue;
+            float pulse = 0.8f + 0.2f * MathUtils.sin(time * 2.4f + i);
+            glow.add(sp.x, sp.y + 0.7f, sp.z, 1.5f * pulse, 0.55f, 0.90f, 1f, 0.6f);
+            glow.addBeam(sp.x, sp.y + 7f, sp.z, 0.5f, 7f, 0.55f, 0.90f, 1f, 0.22f * pulse);
         }
         if (groveWeight > 0.05f) {
             float[] shafts = world.shafts.items;
@@ -2297,6 +3232,60 @@ public class AetherisGame extends ApplicationAdapter {
             glow.addBeam(portal.x, portal.y - 32f, portal.z, 2.2f, 36f, 1f, 0.9f, 0.65f, 0.35f * portalAnim);
             glow.addBeam(portal.x, portal.y + 150f, portal.z, 3.5f, 150f, 1f, 0.9f, 0.65f, 0.25f * portalAnim);
             glow.add(portal.x, portal.y, portal.z, PORTAL_RADIUS * 2.2f, 1f, 0.85f, 0.6f, 0.3f * portalAnim);
+        }
+        if (hub) {
+            for (int k = 0; k < world.hubPortal.length; k++) {
+                Vector3 hp = world.hubPortal[k];
+                float[] tint = PORTAL_TINTS[k];
+                glow.addBeam(hp.x, hp.y + 24f, hp.z, 1.2f, 20f, tint[0], tint[1], tint[2], 0.14f);
+            }
+        }
+        if (land) {
+            // маяки Великої землі: стовп світла видно здалеку; запалений — золотий, ще не знайдений — блакитний
+            Array<Vector3> beacons = world.land.beacons;
+            for (int i = 0; i < beacons.size; i++) {
+                Vector3 b = beacons.get(i);
+                boolean lit = beaconFound[i];
+                float r = lit ? 1f : 0.55f, g = lit ? 0.86f : 0.85f, bl = lit ? 0.5f : 1f;
+                glow.addBeam(b.x, b.y + 190f, b.z, 5f, 180f, r, g, bl, lit ? 0.3f : 0.42f);
+                glow.add(b.x, b.y + 10.6f, b.z, 4.5f + 0.5f * MathUtils.sin(time * 3f + i), r, g, bl, 0.7f);
+            }
+            // ліхтарі на площах містечок
+            Land map = world.land;
+            for (int i = 0; i < map.towns.size; i++) {
+                Land.Town town = map.towns.get(i);
+                if (camera.position.dst2(town.x, town.y, town.z) > 520f * 520f) continue;
+                for (int k = 0; k < 12; k += 3) {
+                    float flick = 1f + 0.08f * MathUtils.sin(time * 6f + k + i);
+                    glow.add(town.lamps[k], town.lamps[k + 1], town.lamps[k + 2], 1.2f * flick, 1f, 0.82f, 0.5f, 0.9f);
+                    glow.add(town.lamps[k], town.lamps[k + 1], town.lamps[k + 2], 3.4f, 1f, 0.8f, 0.5f, 0.2f);
+                }
+            }
+            // хатинки: ліхтар біля дверей і жар вогнища
+            for (int i = 0; i < map.hutCount(); i++) {
+                map.hutLamp(i, tmp);
+                if (camera.position.dst2(tmp) > 450f * 450f) continue;
+                glow.add(tmp.x, tmp.y, tmp.z, 1.1f, 1f, 0.82f, 0.5f, 0.85f);
+                glow.add(tmp.x, tmp.y, tmp.z, 3f, 1f, 0.8f, 0.5f, 0.18f);
+                if (map.hutFire(i, tmp)) {
+                    float flick = 1f + 0.2f * MathUtils.sin(time * 9f + i) * MathUtils.sin(time * 5.3f);
+                    glow.add(tmp.x, tmp.y, tmp.z, 1.5f * flick, 1f, 0.6f, 0.25f, 0.9f);
+                    glow.add(tmp.x, tmp.y + 0.3f, tmp.z, 4.5f, 1f, 0.55f, 0.2f, 0.2f * flick);
+                }
+            }
+            // кристали в печерах: м'яке світло довкола кожного грона та сяйво на дні провалля
+            for (int i = 0; i < map.caves.size; i++) {
+                Land.Cave cave = map.caves.get(i);
+                if (camera.position.dst2(cave.x, cave.floorY, cave.z) > 420f * 420f) continue;
+                for (int k = 0; k < cave.gems.size; k += 4) {
+                    Color gem = Land.CAVE_GEMS[(int) cave.gems.get(k + 3)];
+                    float pulse = 1f + 0.12f * MathUtils.sin(time * 1.7f + k);
+                    glow.add(cave.gems.get(k), cave.gems.get(k + 1) + 1.6f, cave.gems.get(k + 2), 3.2f * pulse, gem.r, gem.g, gem.b, 0.5f);
+                }
+                glow.add(cave.x, cave.floorY + 4f, cave.z, 14f, 0.5f, 0.8f, 1f, 0.1f);
+                // світло, що падає крізь провалля
+                glow.addBeam(cave.x, cave.floorY + 14f, cave.z, 7f, 15f, 0.75f, 0.9f, 1f, 0.07f);
+            }
         }
         // сяйво маски
         tmp.set(0f, 0.04f, 0.24f).mul(headNode.globalTransform).mul(playerInstance.transform);

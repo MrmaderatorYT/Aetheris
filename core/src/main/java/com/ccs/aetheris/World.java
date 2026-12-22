@@ -10,6 +10,7 @@ import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.FloatArray;
 import com.badlogic.gdx.utils.IntArray;
+import com.badlogic.gdx.utils.IntMap;
 
 import java.util.Random;
 
@@ -25,11 +26,13 @@ public final class World implements Disposable {
     public static final int C_STAND = 1, C_CLIMB = 2;
 
     private static final int CHUNK = 12;
-    private static final float GRID_HALF = 1200f, GRID_CELL = 16f;
-    private static final int GRID_N = (int) (GRID_HALF * 2f / GRID_CELL);
+    private static final float GRID_CELL = 16f;
 
     public static final class Chunk {
         public Mesh terrain, props, detail;
+        /** Шар цвіту, що виростає, коли край пробуджується; realm — номер краю або -1. */
+        public Mesh bloom;
+        public int realm = -1;
         public float x, y, z, radius;
     }
 
@@ -126,12 +129,32 @@ public final class World implements Disposable {
     public final Array<Puff> puffs = new Array<Puff>();
     /** Снопи світла в Імлистому лісі (x, y, z). */
     public final FloatArray shafts = new FloatArray();
+    /** Ліхтарі країв (x, y, z, номер краю): загоряються, коли край пробуджено. */
+    public final FloatArray lanterns = new FloatArray();
+    /** Місця, де чекають загублені духи. */
+    public final Array<Vector3> spirits = new Array<Vector3>();
     /** Вертикальні циліндри-перешкоди (x, z, радіус, низ, верх) та їхні прапорці. */
     public final FloatArray colliders = new FloatArray();
     public final IntArray colliderFlags = new IntArray();
-    private final IntArray[] grid = new IntArray[GRID_N * GRID_N];
+    /** Просторова сітка перешкод без меж: Острів порталів лежить за кілька кілометрів від решти світу. */
+    private final IntMap<IntArray> grid = new IntMap<IntArray>();
     public final Vector3 spawn = new Vector3();
     public final Vector3 portal = new Vector3();
+
+    /** Острів порталів — стартове місце гри: арки з порталами режимів і плита з таблицею рекордів. */
+    public static final int HUB_STORY = 0, HUB_SANDBOX = 1, HUB_EXIT = 2, HUB_LAND = 3;
+    /** Велика земля — окрема величезна карта, що підвантажується довкола гравця. */
+    public Land land;
+    public Island hub;
+    public final Vector3 hubSpawn = new Vector3();
+    /** Центри дисків порталів та поворот арок (градуси довкола Y), індекси HUB_*. */
+    public final Vector3[] hubPortal = {new Vector3(), new Vector3(), new Vector3(), new Vector3()};
+    public final float[] hubPortalRot = new float[4];
+    /** Основа плити рекордів і її поворот: лицьовий бік дивиться вздовж локальної осі +Z. */
+    public final Vector3 hubBoard = new Vector3();
+    public float hubBoardRot;
+    /** Масштаб плити: її геометрія й текст задані в умовних одиницях і множаться на це число. */
+    public static final float HUB_BOARD_SCALE = 1.35f;
 
     private final PerlinNoise noise;
     private final Random rng;
@@ -144,7 +167,7 @@ public final class World implements Disposable {
     private final class Build {
         final Island isl;
         final int side;
-        final GeoBuilder[] terrain, props, detail;
+        final GeoBuilder[] terrain, props, detail, bloom;
         final float[] shade;
         final FloatArray reserved = new FloatArray();
 
@@ -154,6 +177,7 @@ public final class World implements Disposable {
             terrain = new GeoBuilder[side * side];
             props = new GeoBuilder[side * side];
             detail = new GeoBuilder[side * side];
+            bloom = new GeoBuilder[side * side];
             shade = new float[isl.n * isl.n];
             java.util.Arrays.fill(shade, 1f);
         }
@@ -180,6 +204,12 @@ public final class World implements Disposable {
             int k = chunkOf(x, z);
             if (detail[k] == null) detail[k] = new GeoBuilder(1 << 11);
             return detail[k];
+        }
+
+        GeoBuilder bloomAt(float x, float z) {
+            int k = chunkOf(x, z);
+            if (bloom[k] == null) bloom[k] = new GeoBuilder(1 << 11);
+            return bloom[k];
         }
 
         /** Затемнює вершини рельєфу довкола точки — дешева "тінь" під деревом чи каменем. */
@@ -312,6 +342,15 @@ public final class World implements Disposable {
         }
         portal.set(spawn.x, spawn.y + 70f, spawn.z);
 
+        // ---------------- загублені духи: на острівцях і в далеких куточках країв
+        for (int i = 1; i < skyIsles.size; i += 2) addSpirit(skyIsles.get(i), 3f, 0.5f);
+        for (Island isle : wayIsles) addSpirit(isle, 6f, 0.6f);
+        for (int i = 0; i < gapIsles.size; i += 2) addSpirit(gapIsles.get(i), 1f, 0.5f);
+        for (Island realm : realms) {
+            addSpirit(realm, realm.radius * 0.55f, 0.85f);
+            addSpirit(realm, realm.radius * 0.25f, 0.5f);
+        }
+
         // ---------------- висхідні потоки
         for (int i = 1; i < realms.size; i++) {
             Island realm = realms.get(i);
@@ -394,31 +433,147 @@ public final class World implements Disposable {
             finish(new Build(far));
         }
 
+        buildHub();
+        buildLand();
         buildColliderGrid();
+        // хвіст масивів перешкод — тимчасовий буфер Великої землі: її перешкоди обчислюються на льоту
+        int scratchBase = colliderFlags.size;
+        for (int i = 0; i < Land.SCRATCH; i++) addCollider(0f, 0f, 0f, 0f, 0f, 0);
+        land.attachScratch(colliders, colliderFlags, scratchBase);
+    }
+
+    /** Велика земля лежить ще далі за Острів порталів; до світу додаються лише її потоки та хмари. */
+    private void buildLand() {
+        land = new Land(noise, 9000f, 0f, 9000f);
+        for (int i = 0; i < land.updrafts.size; i += 4) {
+            addUpdraft(land.updrafts.get(i), land.updrafts.get(i + 1), land.updrafts.get(i + 2), land.updrafts.get(i + 3), 9f);
+        }
+        Random random = new Random(555);
+        for (int i = 0; i < 44; i++) {
+            float x = land.cx + (random.nextFloat() - 0.5f) * 2f * (Land.HALF - 500f);
+            float z = land.cz + (random.nextFloat() - 0.5f) * 2f * (Land.HALF - 500f);
+            float y = land.heightRaw(x, z) + 160f + random.nextFloat() * 260f;
+            addCloud(x, y, z, 16f + random.nextFloat() * 16f, false);
+        }
+    }
+
+    /**
+     * Острів порталів стоїть далеко за небокраєм. Він генерується останнім, тож не зсуває послідовність
+     * випадкових чисел решти світу (номери іскор і духів у збереженнях лишаються тими самими).
+     */
+    private void buildHub() {
+        // за небокраєм: майже дев'ять кілометрів від країв, утричі далі за межу видимості — звідси їх не видно зовсім
+        hub = new Island(noise, -4200f, 150f, -7600f, 50f, 1.0f, 34f, 1234.5f, Island.MEADOW, Island.ISLE);
+        islands.add(hub);
+        Build b = new Build(hub);
+        hubSpawn.set(hub.cx, hub.groundAt(hub.cx, hub.cz), hub.cz);
+        b.reserve(hub.cx, hub.cz, 8f);
+
+        // гравець з'являється обличчям до +Z: плита рекордів прямо, портали гри — обабіч неї в полі зору, вихід — позаду
+        // (звичайна гра, пісочниця, вихід, Велика земля) — віялом перед гравцем
+        float[] angles = {55f, 125f, 160f, 20f};
+        for (int k = 0; k < angles.length; k++) {
+            float a = angles[k] * MathUtils.degreesToRadians;
+            float x = hub.cx + MathUtils.cos(a) * 21f, z = hub.cz + MathUtils.sin(a) * 21f;
+            float ground = hub.groundAt(x, z);
+            if (ground == Float.NEGATIVE_INFINITY) ground = hubSpawn.y;
+            // арка розвернута отвором до центру острова
+            float rot = MathUtils.atan2(hub.cx - x, hub.cz - z) * MathUtils.radiansToDegrees;
+            arch(b, x, ground, z, rot, 1.5f, WHITE_STONE);
+            hubPortal[k].set(x, ground + 3.3f, z);
+            hubPortalRot[k] = rot;
+            b.reserve(x, z, 7f);
+            // стежка від центру до арки лишається вільною від дерев і каміння
+            b.reserve(hub.cx + MathUtils.cos(a) * 12f, hub.cz + MathUtils.sin(a) * 12f, 5f);
+        }
+
+        float ba = 90f * MathUtils.degreesToRadians;
+        float bx = hub.cx + MathUtils.cos(ba) * 29f, bz = hub.cz + MathUtils.sin(ba) * 29f;
+        float by = hub.groundAt(bx, bz);
+        if (by == Float.NEGATIVE_INFINITY) by = hubSpawn.y;
+        hubBoard.set(bx, by - 0.3f, bz);
+        hubBoardRot = MathUtils.atan2(hub.cx - bx, hub.cz - bz) * MathUtils.radiansToDegrees;
+        GeoBuilder g = b.propsAt(bx, bz);
+        Color slate = c(0.20f, 0.19f, 0.31f);
+        float bs = HUB_BOARD_SCALE;
+        g.setTransform(mat.setToTranslation(hubBoard).rotate(Vector3.Y, hubBoardRot).scale(bs, bs, bs));
+        g.box(0f, 0.3f, 0f, 6.1f, 0.4f, 1.0f, STONE);
+        g.box(0f, 3.7f, 0f, 5.6f, 3.0f, 0.32f, slate);
+        g.box(0f, 6.9f, 0f, 5.9f, 0.22f, 0.5f, STONE);
+        g.frustum(-5.9f, 0.6f, 0f, 0.45f, 0.38f, 6.4f, 6, STONE, true);
+        g.frustum(5.9f, 0.6f, 0f, 0.45f, 0.38f, 6.4f, 6, STONE, true);
+        g.clearTransform();
+        float cos = MathUtils.cosDeg(hubBoardRot), sin = MathUtils.sinDeg(hubBoardRot);
+        for (int k = -3; k <= 3; k++) {
+            float off = k * 1.9f * bs;
+            addCollider(bx + cos * off, bz - sin * off, 1.05f * bs, by - 0.3f, by - 0.3f + 7.1f * bs, C_STAND | C_CLIMB);
+        }
+        b.reserve(bx, bz, 11f);
+        b.reserve(hub.cx, hub.cz + 12f, 6f);
+        b.reserve(hub.cx, hub.cz + 21f, 7f);
+
+        for (int i = 0; i < 9; i++) {
+            if (!pick(b, 3f, 1.2f, 2.5f)) continue;
+            tree(b, px, py, pz, 0.8f + rng.nextFloat() * 0.5f, LEAVES[Island.MEADOW], false);
+        }
+        for (int i = 0; i < 7; i++) {
+            if (!pick(b, 2f, 2.5f, 1.5f)) continue;
+            rock(b, px, py, pz, 0.5f + rng.nextFloat() * 0.9f, PALETTES[Island.MEADOW].rock);
+        }
+        Color tuftColor = new Color(PALETTES[Island.MEADOW].grassHi).lerp(Color.WHITE, 0.12f);
+        Color[] flowers = FLOWERS[Island.MEADOW];
+        for (int i = 0; i < 640; i++) {
+            if (!pick(b, 1f, 1.5f, 0.3f)) continue;
+            if (i % 3 == 0) flower(b, px, py, pz, flowers[rng.nextInt(flowers.length)], false);
+            else tuft(b, px, py, pz, tuftColor, 1f);
+        }
+        finish(b);
+
+        // щоб було де політати ще до вибору режиму: висхідний потік, коло кілець вітру і кілька хмар
+        addUpdraft(hub.cx + 58f, hub.cz + 6f, hub.cy - 60f, hub.cy + 55f, 7.5f);
+        Quaternion q = new Quaternion();
+        for (int k = 0; k < 10; k++) {
+            float a = k / 10f * MathUtils.PI2;
+            Ring ring = new Ring();
+            ring.pos.set(hub.cx + MathUtils.cos(a) * 74f, hub.cy + 20f + MathUtils.sin(a * 2f) * 7f, hub.cz + MathUtils.sin(a) * 74f);
+            ring.normal.set(-MathUtils.sin(a), 0f, MathUtils.cos(a));
+            q.setFromCross(Vector3.Z, ring.normal);
+            float s = RING_RADIUS / 0.86f;
+            ring.transform.set(ring.pos, q, t2.set(s, s, s));
+            rings.add(ring);
+        }
+        for (int i = 0; i < 4; i++) {
+            float a = i * 1.7f + 0.4f;
+            addCloud(hub.cx + MathUtils.cos(a) * 92f, hub.cy + 12f + i * 9f, hub.cz + MathUtils.sin(a) * 92f, 9f, false);
+        }
     }
 
     // ================================================================== ЗАПИТИ
 
+    private static int cellKey(int i, int j) {
+        return (i & 0xFFFF) | (j << 16);
+    }
+
     /** Список перешкод у клітинці просторової сітки (або null). Перешкода записана в усі клітинки, які зачіпає. */
     public IntArray collidersNear(float x, float z) {
-        int i = (int) ((x + GRID_HALF) / GRID_CELL);
-        int j = (int) ((z + GRID_HALF) / GRID_CELL);
-        if (i < 0 || j < 0 || i >= GRID_N || j >= GRID_N) return null;
-        return grid[j * GRID_N + i];
+        if (land != null && land.contains(x, z)) return land.collidersNear(x, z);
+        return grid.get(cellKey((int) Math.floor(x / GRID_CELL), (int) Math.floor(z / GRID_CELL)));
     }
 
     private void buildColliderGrid() {
         for (int k = 0; k < colliderFlags.size; k++) {
             float x = colliders.get(k * 5), z = colliders.get(k * 5 + 1), r = colliders.get(k * 5 + 2) + 1f;
-            int i0 = MathUtils.clamp((int) ((x - r + GRID_HALF) / GRID_CELL), 0, GRID_N - 1);
-            int i1 = MathUtils.clamp((int) ((x + r + GRID_HALF) / GRID_CELL), 0, GRID_N - 1);
-            int j0 = MathUtils.clamp((int) ((z - r + GRID_HALF) / GRID_CELL), 0, GRID_N - 1);
-            int j1 = MathUtils.clamp((int) ((z + r + GRID_HALF) / GRID_CELL), 0, GRID_N - 1);
+            int i0 = (int) Math.floor((x - r) / GRID_CELL), i1 = (int) Math.floor((x + r) / GRID_CELL);
+            int j0 = (int) Math.floor((z - r) / GRID_CELL), j1 = (int) Math.floor((z + r) / GRID_CELL);
             for (int j = j0; j <= j1; j++) {
                 for (int i = i0; i <= i1; i++) {
-                    int cell = j * GRID_N + i;
-                    if (grid[cell] == null) grid[cell] = new IntArray(8);
-                    grid[cell].add(k);
+                    int key = cellKey(i, j);
+                    IntArray cell = grid.get(key);
+                    if (cell == null) {
+                        cell = new IntArray(8);
+                        grid.put(key, cell);
+                    }
+                    cell.add(k);
                 }
             }
         }
@@ -702,6 +857,19 @@ public final class World implements Disposable {
         for (int i = 0; i < tufts; i++) {
             if (!pick(b, 2f, 1.5f, 0.3f)) continue;
             tuft(b, px, py, pz, tuftColor, biome == Island.GROVE ? 1.5f : 1f);
+        }
+
+        // ---- ліхтарі: стоять темні, доки край не пробудиться
+        int realmIndex = realms.indexOf(isl, true);
+        for (int i = 0; i < 28; i++) {
+            if (!pick(b, 8f, 1.0f, 2.5f)) continue;
+            b.reserve(px, pz, 1.5f);
+            lantern(b, px, py, pz, realmIndex);
+        }
+        // ---- цвіт пробудження: окремий шар, що виростає із землі, коли в краї знайдено кристали
+        for (int i = 0; i < 2600; i++) {
+            if (!pick(b, 3f, 1.4f, 0.4f)) continue;
+            bloom(b, px, py, pz, flowers[rng.nextInt(flowers.length)]);
         }
 
         // ---- іскри: кола на галявинах
@@ -1019,6 +1187,40 @@ public final class World implements Disposable {
         b.stamp(s.x, s.z, 3.5f, 0.25f);
     }
 
+    private void lantern(Build b, float x, float y, float z, int realmIndex) {
+        GeoBuilder g = b.propsAt(x, z);
+        g.frustum(x, y - 0.3f, z, 0.17f, 0.12f, 1.95f, 5, STONE, false);
+        g.frustum(x, y + 1.62f, z, 0.24f, 0.30f, 0.40f, 5, STEM, true);
+        g.frustum(x, y + 2.02f, z, 0.40f, 0f, 0.32f, 5, STONE, false);
+        g.fan(x, y + 2.02f, z, 0.40f, 5, STONE, true);
+        addCollider(x, z, 0.24f, y - 0.3f, y + 2.3f, 0);
+        lanterns.add(x, y + 1.82f, z, realmIndex);
+        b.stamp(x, z, 1.6f, 0.2f);
+    }
+
+    /**
+     * Квітка шару пробудження. Гойдання задано як висота над основою (масштаб 1): шейдер світу
+     * за цим значенням "вирощує" квітку з землі (u_grow), тож до пробудження її не видно.
+     */
+    private void bloom(Build b, float x, float y, float z, Color color) {
+        GeoBuilder g = b.bloomAt(x, z);
+        float a = rng.nextFloat() * MathUtils.PI;
+        float h = 0.32f + rng.nextFloat() * 0.3f;
+        float bits = GeoBuilder.bits(color, 0.95f + rng.nextFloat() * 0.1f);
+        g.setSway(y - 0.05f, 1f);
+        g.setGlow(0.7f);
+        // широкі низькі пелюстки навхрест — схоже на бутон, а не на шип
+        g.blade(x, y - 0.05f, z, MathUtils.cos(a), MathUtils.sin(a), 0.22f, h, 0f, 0f, bits);
+        g.blade(x, y - 0.05f, z, -MathUtils.sin(a), MathUtils.cos(a), 0.22f, h, 0f, 0f, bits);
+        g.setGlow(0f);
+        g.setSway(0f, 0f);
+    }
+
+    private void addSpirit(Island isl, float minCenter, float maxFrac) {
+        Vector3 s = findSite(isl, false, minCenter, maxFrac);
+        spirits.add(new Vector3(s));
+    }
+
     private void flower(Build b, float x, float y, float z, Color color, boolean glowing) {
         GeoBuilder g = b.detailAt(x, z);
         float a = rng.nextFloat() * MathUtils.PI;
@@ -1069,12 +1271,13 @@ public final class World implements Disposable {
             }
         }
         for (int k = 0; k < b.terrain.length; k++) {
-            GeoBuilder t = b.terrain[k], p = b.props[k], d = b.detail[k];
+            GeoBuilder t = b.terrain[k], p = b.props[k], d = b.detail[k], bl = b.bloom[k];
             boolean hasT = t != null && !t.isEmpty(), hasP = p != null && !p.isEmpty(), hasD = d != null && !d.isEmpty();
-            if (!hasT && !hasP && !hasD) continue;
+            boolean hasB = bl != null && !bl.isEmpty();
+            if (!hasT && !hasP && !hasD && !hasB) continue;
             float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
             float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
-            GeoBuilder[] layers = {hasT ? t : null, hasP ? p : null, hasD ? d : null};
+            GeoBuilder[] layers = {hasT ? t : null, hasP ? p : null, hasD ? d : null, hasB ? bl : null};
             for (GeoBuilder layer : layers) {
                 if (layer == null) continue;
                 minX = Math.min(minX, layer.minX);
@@ -1093,6 +1296,8 @@ public final class World implements Disposable {
             if (hasT) chunk.terrain = t.build();
             if (hasP) chunk.props = p.build();
             if (hasD) chunk.detail = d.build();
+            if (hasB) chunk.bloom = bl.build();
+            chunk.realm = realms.indexOf(isl, true);
             chunks.add(chunk);
         }
     }
@@ -1171,7 +1376,9 @@ public final class World implements Disposable {
             if (chunk.terrain != null) chunk.terrain.dispose();
             if (chunk.props != null) chunk.props.dispose();
             if (chunk.detail != null) chunk.detail.dispose();
+            if (chunk.bloom != null) chunk.bloom.dispose();
         }
         chunks.clear();
+        if (land != null) land.dispose();
     }
 }

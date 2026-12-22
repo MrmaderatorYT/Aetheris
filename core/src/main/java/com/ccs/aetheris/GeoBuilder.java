@@ -89,6 +89,33 @@ public final class GeoBuilder {
         }
     }
 
+    /** Трикутник із власним кольором у кожної вершини (поверхня води з плавною прозорістю). */
+    public void triColors(float ax, float ay, float az, float ca, float bx, float by, float bz, float cb,
+                          float cx, float cy, float cz, float cc) {
+        int before = data.size;
+        tri(ax, ay, az, bx, by, bz, cx, cy, cz, ca);
+        if (data.size == before) return;                    // вироджений трикутник не додано
+        // tri() записав один колір у всі три вершини — поправляємо другу й третю (колір — сьоме число вершини)
+        data.items[data.size - STRIDE * 2 + 6] = cb;
+        data.items[data.size - STRIDE + 6] = cc;
+    }
+
+    /** Трикутник, зорієнтований лицем ДО точки (ox, oy, oz) — для внутрішніх стін: склепіння печери тощо. */
+    public void triToward(float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz,
+                          float ox, float oy, float oz, float color) {
+        float nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+        float ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+        float nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        float mx = (ax + bx + cx) / 3f - ox;
+        float my = (ay + by + cy) / 3f - oy;
+        float mz = (az + bz + cz) / 3f - oz;
+        if (nx * mx + ny * my + nz * mz > 0f) {
+            tri(ax, ay, az, cx, cy, cz, bx, by, bz, color);
+        } else {
+            tri(ax, ay, az, bx, by, bz, cx, cy, cz, color);
+        }
+    }
+
     private void emit(float color) {
         if (useXf) {
             a.mul(xf);

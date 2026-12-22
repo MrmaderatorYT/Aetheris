@@ -103,6 +103,31 @@ public final class MeshFactory {
         return mb.end();
     }
 
+    /** Загублений дух: маленька світна постать у каптурі (стоїть на землі, дивиться вздовж +Z). */
+    public static Model buildSpirit() {
+        ModelBuilder mb = new ModelBuilder();
+        mb.begin();
+        long attrs = Usage.Position | Usage.Normal;
+        Matrix4 t = new Matrix4();
+        Material body = new Material(
+            ColorAttribute.createDiffuse(0.78f, 0.95f, 1f, 1f),
+            ColorAttribute.createEmissive(0.42f, 0.78f, 0.95f, 1f));
+        MeshPartBuilder b = mb.part("spirit", GL20.GL_TRIANGLES, attrs, body);
+        b.setVertexTransform(t.setToTranslation(0f, 0.36f, 0f));
+        ConeShapeBuilder.build(b, 0.52f, 0.72f, 0.52f, 10);
+        b.setVertexTransform(t.setToTranslation(0f, 0.78f, 0f));
+        SphereShapeBuilder.build(b, 0.36f, 0.36f, 0.36f, 10, 8);
+        b.setVertexTransform(t.setToTranslation(0f, 1.0f, -0.03f).rotate(Vector3.X, -18f));
+        ConeShapeBuilder.build(b, 0.24f, 0.26f, 0.24f, 8);
+        Material eyes = new Material(ColorAttribute.createDiffuse(0.05f, 0.08f, 0.2f, 1f));
+        b = mb.part("spiritEyes", GL20.GL_TRIANGLES, attrs, eyes);
+        b.setVertexTransform(t.setToTranslation(-0.07f, 0.80f, 0.16f));
+        SphereShapeBuilder.build(b, 0.06f, 0.07f, 0.04f, 6, 5);
+        b.setVertexTransform(t.setToTranslation(0.07f, 0.80f, 0.16f));
+        SphereShapeBuilder.build(b, 0.06f, 0.07f, 0.04f, 6, 5);
+        return mb.end();
+    }
+
     /** Куб навколо камери для шейдера неба (потрібен лише напрямок погляду). */
     public static Mesh buildSkyBox() {
         Mesh mesh = new Mesh(true, 8, 36, VertexAttribute.Position());

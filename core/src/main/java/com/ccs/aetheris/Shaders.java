@@ -137,6 +137,7 @@ public final class Shaders {
             + "uniform vec3 u_camPos;\n"
             + "uniform float u_time;\n"
             + "uniform float u_wind;\n"
+            + "uniform float u_grow;\n"
             + "uniform float u_fogDensity;\n"
             + "varying vec3 v_normal;\n"
             + "varying vec3 v_color;\n"
@@ -145,6 +146,8 @@ public final class Shaders {
             + "varying float v_glow;\n"
             + "void main() {\n"
             + "  vec3 p = a_position;\n"
+            // шар цвіту пробудження виростає із землі: a_fx.x у нього — висота вершини над основою
+            + "  p.y -= (1.0 - u_grow) * a_fx.x;\n"
             + "  float sw = a_fx.x * (0.5 + u_wind);\n"
             + "  p.x += sin(u_time * 1.6 + p.x * 0.35 + p.z * 0.27) * 0.16 * sw;\n"
             + "  p.z += cos(u_time * 1.3 + p.x * 0.22 - p.z * 0.31) * 0.13 * sw;\n"
@@ -345,6 +348,7 @@ public final class Shaders {
         + "varying vec2 v_uv;\n"
         + "uniform float u_fxTime;\n"
         + "uniform float u_open;\n"
+        + "uniform vec3 u_tint;\n"
         + "void main() {\n"
         + "  vec2 p = v_uv * 2.0 - 1.0;\n"
         + "  float r = length(p);\n"
@@ -359,6 +363,7 @@ public final class Shaders {
         + "  col += vec3(1.0, 0.88, 0.60) * rim * 1.5;\n"
         + "  col += vec3(1.0, 0.78, 0.62) * halo;\n"
         + "  float alpha = clamp(disc * 0.85 + rim + halo, 0.0, 1.0) * u_open;\n"
+        + "  col *= u_tint;\n"
         + "  gl_FragColor = vec4(col, alpha);\n"
         + "}\n";
 
@@ -440,6 +445,79 @@ public final class Shaders {
         + "  vec2 q = v_uv - 0.5;\n"
         + "  c *= 1.0 - dot(q, q) * 0.55;\n"
         + "  gl_FragColor = vec4(c, 1.0);\n"
+        + "}\n";
+
+    // -------------------------------------------------- ІСТОТИ (птахи, небесні скати)
+    public static final String CREATURE_VERT =
+        "attribute vec3 a_position;\n"
+            + "attribute vec4 a_color;\n"
+            + "uniform mat4 u_projView;\n"
+            + "uniform vec3 u_camPos;\n"
+            + "uniform float u_fogDensity;\n"
+            + "varying vec4 v_color;\n"
+            + "varying float v_fog;\n"
+            + "void main() {\n"
+            + "  v_color = a_color;\n"
+            + "  v_fog = 1.0 - exp(-length(u_camPos - a_position) * u_fogDensity);\n"
+            + "  gl_Position = u_projView * vec4(a_position, 1.0);\n"
+            + "}\n";
+
+    /** Альфа кольору вершини — частка власного світіння: 0 у птаха (його фарбує світло краю), ~0.75 у ската. */
+    public static final String CREATURE_FRAG = FRAG_PRECISION
+        + "varying vec4 v_color;\n"
+        + "varying float v_fog;\n"
+        + "uniform vec3 u_tint;\n"
+        + "uniform vec3 u_fogColor;\n"
+        + "void main() {\n"
+        + "  vec3 col = mix(v_color.rgb * u_tint, v_color.rgb * 1.5, v_color.a);\n"
+        + "  gl_FragColor = vec4(mix(col, u_fogColor, v_fog * (1.0 - 0.5 * v_color.a)), 1.0);\n"
+        + "}\n";
+
+    /**
+     * Вода озер і річок. Брижі рахуються від u_origin — точки біля камери, кратної періоду хвиль (40 м):
+     * так координати лишаються малими й не втрачають точність на телефонах.
+     */
+    public static final String WATER_VERT =
+        "attribute vec3 a_position;\n"
+            + "attribute vec4 a_color;\n"
+            + "uniform mat4 u_projView;\n"
+            + "uniform vec3 u_camPos;\n"
+            + "uniform vec2 u_origin;\n"
+            + "uniform float u_fogDensity;\n"
+            + "varying vec4 v_color;\n"
+            + "varying vec3 v_view;\n"
+            + "varying vec2 v_uv;\n"
+            + "varying float v_fog;\n"
+            + "void main() {\n"
+            + "  v_color = a_color;\n"
+            + "  v_view = u_camPos - a_position;\n"
+            + "  v_uv = a_position.xz - u_origin;\n"
+            + "  v_fog = 1.0 - exp(-length(v_view) * u_fogDensity);\n"
+            + "  gl_Position = u_projView * vec4(a_position, 1.0);\n"
+            + "}\n";
+
+    public static final String WATER_FRAG = FRAG_PRECISION
+        + "varying vec4 v_color;\n"
+        + "varying vec3 v_view;\n"
+        + "varying vec2 v_uv;\n"
+        + "varying float v_fog;\n"
+        + "uniform vec3 u_fogColor;\n"
+        + "uniform vec3 u_skyColor;\n"
+        + "uniform vec3 u_sunColor;\n"
+        + "uniform float u_time;\n"
+        + "void main() {\n"
+        + "  float up = clamp(normalize(v_view).y, 0.0, 1.0);\n"
+        + "  float fres = pow(1.0 - up, 3.0);\n"
+        // три хвилі з частотами, кратними 2*pi/40
+        + "  float w = sin(v_uv.x * 0.47124 + v_uv.y * 0.15708 + u_time * 1.3)\n"
+        + "    + sin(v_uv.y * 0.62832 - v_uv.x * 0.31416 - u_time * 1.1)\n"
+        + "    + sin(v_uv.x * 0.78540 - v_uv.y * 1.09956 + u_time * 1.9);\n"
+        // повільна велика хвиля вирішує, де брижі взагалі помітні: відблиски лягають плямами, а не рівною сіткою
+        + "  float calm = 0.5 + 0.5 * sin(v_uv.x * 0.15708 - v_uv.y * 0.31416 + u_time * 0.35);\n"
+        + "  vec3 col = mix(v_color.rgb * (0.94 + 0.05 * w), u_skyColor, 0.22 + 0.58 * fres);\n"
+        + "  col += u_sunColor * smoothstep(2.1, 2.75, w) * calm * 0.45;\n"
+        + "  col = mix(col, u_fogColor, v_fog);\n"
+        + "  gl_FragColor = vec4(col, mix(0.80, 0.97, fres) * v_color.a);\n"
         + "}\n";
 
     /** Компілює шейдерну програму; кидає зрозумілий виняток із логом компіляції. */

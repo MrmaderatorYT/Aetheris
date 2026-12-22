@@ -18,6 +18,13 @@ public class AndroidLauncher extends AndroidApplication {
         config.depth = 24;
         config.numSamples = 0; // сцена малюється у власний FBO, MSAA основного буфера нічого не дає
         // системний шрифт Android дає гліфи кирилиці для українського інтерфейсу
-        initialize(new AetherisGame(new AndroidGlyphRasterizer()), config);
+        AetherisGame game = new AetherisGame(new AndroidGlyphRasterizer());
+        // для перевірки збірки: adb shell am start -n com.ccs.aetheris/.AndroidLauncher --es mode land
+        game.setStartMode(getIntent() != null ? getIntent().getStringExtra("mode") : null);
+        if (getIntent() != null) {
+            game.setStartTown(getIntent().getIntExtra("town", -1));
+            game.setStartHut(getIntent().getIntExtra("hut", -1));
+        }
+        initialize(game, config);
     }
 }

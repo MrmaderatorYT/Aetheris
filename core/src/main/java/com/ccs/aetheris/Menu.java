@@ -1,5 +1,6 @@
 package com.ccs.aetheris;
 
+import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Stage;
@@ -11,23 +12,38 @@ import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
 import com.badlogic.gdx.utils.Align;
 
-/** Меню паузи: мова, звук, нова гра та таблиця рекордів (три стовпці найкращих часів). */
+/**
+ * Меню паузи: мова, звук, таблиця рекордів (три стовпці найкращих часів), нова гра та повернення
+ * на Острів порталів. Режим гри обирається не тут, а порталами на самому острові.
+ */
 final class Menu {
     interface Listener {
         void onResume();
 
+        void onNewRun();
+
+        /** Повернутися на Острів порталів. */
+        void onMainMenu();
+
         void onLanguage(Text.Lang lang);
 
         void onSoundToggle();
-
-        void onNewRun();
 
         boolean soundOn();
 
         /** false, якщо системний шрифт недоступний і кирилицю намалювати нічим. */
         boolean canChooseLanguage();
 
+        /** Чи поточна гра йде в режимі пісочниці. */
+        boolean sandbox();
+
+        /** Чи гравець зараз на Острові порталів (тоді ні нової гри, ні повернення в меню немає). */
+        boolean hub();
+
         String runSummary();
+
+        /** Заголовок меню: назва гри й поточний режим. */
+        String heading();
     }
 
     private final Stage stage;
@@ -46,8 +62,8 @@ final class Menu {
         this.records = records;
         this.listener = listener;
         this.panelBackground = panel;
-        titleStyle = new Label.LabelStyle(bigFont, com.badlogic.gdx.graphics.Color.WHITE);
-        textStyle = new Label.LabelStyle(font, com.badlogic.gdx.graphics.Color.WHITE);
+        titleStyle = new Label.LabelStyle(bigFont, Color.WHITE);
+        textStyle = new Label.LabelStyle(font, Color.WHITE);
         buttonStyle = new TextButton.TextButtonStyle(button, buttonDown, null, font);
         selectedStyle = new TextButton.TextButtonStyle(buttonSelected, buttonDown, null, font);
         root.setFillParent(true);
@@ -85,9 +101,9 @@ final class Menu {
         float h = stage.getHeight();
         Table panel = new Table();
         panel.setBackground(panelBackground);
-        panel.pad(h * 0.03f, h * 0.05f, h * 0.03f, h * 0.05f);
+        panel.pad(h * 0.025f, h * 0.05f, h * 0.025f, h * 0.05f);
         if (leaderboard) buildLeaderboard(panel, h);
-        else buildMain(panel, h);
+        else buildPause(panel, h);
         root.add(panel);
     }
 
@@ -102,10 +118,11 @@ final class Menu {
         return b;
     }
 
-    private void buildMain(Table panel, float h) {
-        float width = h * 0.86f, height = h * 0.105f, gap = h * 0.014f;
-        panel.add(new Label(Text.TITLE.get(), titleStyle)).padBottom(gap * 1.5f).row();
-        panel.add(button(Text.RESUME.get(), false, new Runnable() {
+    private void buildPause(Table panel, float h) {
+        float width = h * 0.98f, height = h * 0.098f, gap = h * 0.013f;
+        String heading = listener.heading();
+        panel.add(new Label(heading, titleStyle)).padBottom(gap * 1.5f).row();
+        panel.add(button(Text.RESUME.get(), true, new Runnable() {
             @Override
             public void run() {
                 listener.onResume();
@@ -128,33 +145,45 @@ final class Menu {
             })).size((width - gap) * 0.5f, height);
             panel.add(languages).padBottom(gap).row();
         }
-
-        panel.add(button(listener.soundOn() ? Text.SOUND_ON.get() : Text.SOUND_OFF.get(), false, new Runnable() {
+        Table row = new Table();
+        row.add(button(listener.soundOn() ? Text.SOUND_ON.get() : Text.SOUND_OFF.get(), false, new Runnable() {
             @Override
             public void run() {
                 listener.onSoundToggle();
             }
-        })).size(width, height).padBottom(gap).row();
-        panel.add(button(Text.LEADERBOARD.get(), false, new Runnable() {
+        })).size((width - gap) * 0.5f, height).padRight(gap);
+        row.add(button(Text.LEADERBOARD.get(), false, new Runnable() {
             @Override
             public void run() {
                 leaderboard = true;
                 confirmNew = false;
                 rebuild();
             }
-        })).size(width, height).padBottom(gap).row();
-        panel.add(button(confirmNew ? Text.CONFIRM_NEW.get() : Text.NEW_RUN.get(), confirmNew, new Runnable() {
+        })).size((width - gap) * 0.5f, height);
+        panel.add(row).row();
+
+        if (listener.hub()) return;
+        if (!listener.sandbox()) {
+            panel.add(button(confirmNew ? Text.CONFIRM_NEW.get() : Text.NEW_RUN.get(), confirmNew, new Runnable() {
+                @Override
+                public void run() {
+                    // нова гра стирає збережену — просимо підтвердити другим дотиком
+                    if (confirmNew) {
+                        confirmNew = false;
+                        listener.onNewRun();
+                    } else {
+                        confirmNew = true;
+                        rebuild();
+                    }
+                }
+            })).size(width, height).padTop(gap).row();
+        }
+        panel.add(button(Text.MAIN_MENU.get(), false, new Runnable() {
             @Override
             public void run() {
-                if (confirmNew) {
-                    confirmNew = false;
-                    listener.onNewRun();
-                } else {
-                    confirmNew = true;
-                    rebuild();
-                }
+                listener.onMainMenu();
             }
-        })).size(width, height).row();
+        })).size(width, height).padTop(gap).row();
     }
 
     private void buildLeaderboard(Table panel, float h) {
@@ -187,9 +216,12 @@ final class Menu {
         }
         panel.add(grid).padBottom(gap * 2f).row();
 
-        Label run = new Label(listener.runSummary(), textStyle);
-        run.setColor(0.8f, 0.95f, 1f, 1f);
-        panel.add(run).padBottom(gap * 2f).row();
+        // на Острові порталів поточної гри немає — рядок про неї показуємо лише під час гри
+        if (!listener.hub()) {
+            Label run = new Label(listener.runSummary(), textStyle);
+            run.setColor(0.8f, 0.95f, 1f, 1f);
+            panel.add(run).padBottom(gap * 2f).row();
+        }
         panel.add(button(Text.BACK.get(), false, new Runnable() {
             @Override
             public void run() {
